@@ -88,17 +88,19 @@ class SelectionService:
     def evaluate_retention_potential(scene: VideoScene, duration: float) -> float:
         """Evaluate pacing, excitement climax, and viewer drop-off resistance.
         
+        Calibrated for optimal Shorts duration of 22 to 30 seconds:
+        - 22.0s - 30.0s: Peak engagement sweet spot (zero penalty).
+        - < 22.0s: Penalized steeply to avoid premature cutoffs.
+        - > 30.0s: Penalized progressively to avoid audience fatigue.
         Returns a score in range [15.0, 100.0].
         """
-        # Excitement (70%) and action (30%) drive middle-to-end retention
         base_retention = (scene.excitement_score * 0.70 + scene.action_intensity * 0.30) * 100.0
 
-        # Duration pacing penalty: vertical shorts have an engagement sweet spot (30-55s)
         duration_penalty = 0.0
-        if duration < 25.0:
-            duration_penalty = (25.0 - duration) * 2.0
-        elif duration > 58.0:
-            duration_penalty = (duration - 58.0) * 2.0
+        if duration < 22.0:
+            duration_penalty = (22.0 - duration) * 3.0
+        elif duration > 30.0:
+            duration_penalty = (duration - 30.0) * 2.5
 
         retention_score = base_retention - duration_penalty
         return round(min(100.0, max(15.0, retention_score)), 1)
@@ -108,23 +110,30 @@ class SelectionService:
         """Evaluate narrative completeness and standalone comprehensibility.
         
         Penalizes abrupt or fragmented segments and rewards self-contained arcs.
+        Calibrated for 22 to 30 second Shorts:
+        - 22.0s - 30.0s: Optimal narrative arc score (90.0 base + narrative bonus).
+        - 18.0s - 21.9s: Viable but compressed.
+        - < 18.0s: Truncated context before narrative payoff.
+        - > 30.0s: Excessive length for vertical Shorts.
         Returns a score in range [20.0, 100.0].
         """
-        # Segment duration adequacy
-        if duration < 20.0:
-            # Under 20s severely truncates context before payoff
-            duration_score = 20.0 + (duration / 20.0) * 25.0
+        narrative_bonus = 10.0 if (scene.description and len(scene.description.strip()) > 20) else 0.0
+
+        if duration < 18.0:
+            duration_score = 15.0 + (duration / 18.0) * 20.0
             narrative_bonus = 0.0
-        elif 30.0 <= duration <= 55.0:
-            # Optimal duration for complete narrative arc
-            duration_score = 85.0
-            narrative_bonus = 10.0 if (scene.description and len(scene.description.strip()) > 20) else 0.0
-        elif duration > 58.0:
-            duration_score = 60.0
-            narrative_bonus = 5.0 if (scene.description and len(scene.description.strip()) > 20) else 0.0
+        elif duration < 22.0:
+            duration_score = 45.0 + ((duration - 18.0) / 4.0) * 25.0
+            narrative_bonus = min(5.0, narrative_bonus)
+        elif 22.0 <= duration <= 30.0:
+            # Optimal target window for high-retention complete narrative arc
+            duration_score = 90.0
+        elif 30.0 < duration <= 40.0:
+            duration_score = max(50.0, 75.0 - (duration - 30.0) * 2.5)
+            narrative_bonus = min(5.0, narrative_bonus)
         else:
-            duration_score = 70.0
-            narrative_bonus = 5.0 if (scene.description and len(scene.description.strip()) > 20) else 0.0
+            duration_score = max(30.0, 50.0 - (duration - 40.0) * 1.5)
+            narrative_bonus = 0.0
 
         return round(min(100.0, max(20.0, duration_score + narrative_bonus)), 1)
 
@@ -236,6 +245,8 @@ class SelectionService:
         scene: VideoScene,
         weights: Optional[RankingWeights] = None,
         feedback_multipliers: Optional[Dict[str, Any]] = None,
+        start_time: Optional[float] = None,
+        end_time: Optional[float] = None,
     ) -> Tuple[float, float, float, float, float, str, str]:
         """Evaluate hook, retention, context, audio, overall score, rationale, and title.
         
@@ -243,7 +254,9 @@ class SelectionService:
             (hook_score, retention_score, context_score, audio_score, overall_score, rationale, title_suggestion)
         """
         active_weights = (weights or RankingWeights()).normalize()
-        duration = round(scene.end_time - scene.start_time, 1)
+        eff_start = start_time if start_time is not None else scene.start_time
+        eff_end = end_time if end_time is not None else scene.end_time
+        duration = max(1.0, round(eff_end - eff_start, 1))
 
         # 1. Component Scores
         hook_score = cls.evaluate_hook_strength(scene)
@@ -315,8 +328,10 @@ class SelectionService:
         if retention_score >= 80.0:
             rationale_parts.append(f"Strong retention pacing ({retention_score:.0f}/100)")
 
-        if 30.0 <= duration <= 55.0:
+        if 22.0 <= duration <= 30.0:
             rationale_parts.append(f"Optimal Shorts duration ({duration}s, context: {context_score:.0f})")
+        elif 20.0 <= duration <= 45.0:
+            rationale_parts.append(f"Standard Shorts duration ({duration}s, context: {context_score:.0f})")
         else:
             rationale_parts.append(f"Duration {duration}s (context: {context_score:.0f})")
 
@@ -382,33 +397,57 @@ class SelectionService:
             except Exception:
                 feedback_multipliers = None
 
-        # 1. Score all scenes deterministically
+        # 1. Score all scenes and windowed moments deterministically
         scored_items: List[Dict[str, Any]] = []
         for scene in scenes:
-            hook, ret, ctx, aud, overall, rationale, title = cls.calculate_scores(
-                scene, active_weights, feedback_multipliers
-            )
-            if overall >= min_score_threshold:
-                tags_set = {t.lower() for t in (scene.tags or [])}
-                tokens = set(scene.scene_label.lower().split()) | tags_set
-                scored_items.append(
-                    {
-                        "scene": scene,
-                        "hook_score": hook,
-                        "retention_score": ret,
-                        "context_score": ctx,
-                        "audio_score": aud,
-                        "overall_score": overall,
-                        "rationale": rationale,
-                        "title": title,
-                        "start_time": scene.start_time,
-                        "end_time": scene.end_time,
-                        "duration": round(scene.end_time - scene.start_time, 1),
-                        "tags_set": tags_set,
-                        "tokens": tokens,
-                        "label": scene.scene_label,
-                    }
+            scene_dur = round(scene.end_time - scene.start_time, 1)
+            # Candidate windowing: if scene <= 30.0s, evaluate directly.
+            # If scene > 30.0s, extract focused 22-30s candidate windows (nominal 26.0s) for opening hook and climax payoff.
+            windows: List[Tuple[float, float]] = []
+            if scene_dur <= 30.0:
+                windows.append((scene.start_time, scene.end_time))
+            else:
+                target_len = 26.0
+                # Window 1: Opening hook (first 26s)
+                w1_end = min(scene.end_time, round(scene.start_time + target_len, 1))
+                windows.append((scene.start_time, w1_end))
+                # Window 2: Climax & escape payoff (last 26s)
+                w2_start = max(scene.start_time, round(scene.end_time - target_len, 1))
+                if w2_start > scene.start_time + 4.0:
+                    windows.append((w2_start, scene.end_time))
+                # Window 3: Midpoint if scene is long (>= 55s)
+                if scene_dur >= 55.0:
+                    mid = round((scene.start_time + scene.end_time) / 2.0, 1)
+                    w3_start = max(scene.start_time, round(mid - target_len / 2.0, 1))
+                    w3_end = min(scene.end_time, round(mid + target_len / 2.0, 1))
+                    if abs(w3_start - scene.start_time) > 4.0 and abs(scene.end_time - w3_end) > 4.0:
+                        windows.append((w3_start, w3_end))
+
+            for w_start, w_end in windows:
+                hook, ret, ctx, aud, overall, rationale, title = cls.calculate_scores(
+                    scene, active_weights, feedback_multipliers, start_time=w_start, end_time=w_end
                 )
+                if overall >= min_score_threshold:
+                    tags_set = {t.lower() for t in (scene.tags or [])}
+                    tokens = set(scene.scene_label.lower().split()) | tags_set
+                    scored_items.append(
+                        {
+                            "scene": scene,
+                            "hook_score": hook,
+                            "retention_score": ret,
+                            "context_score": ctx,
+                            "audio_score": aud,
+                            "overall_score": overall,
+                            "rationale": rationale,
+                            "title": title,
+                            "start_time": w_start,
+                            "end_time": w_end,
+                            "duration": round(w_end - w_start, 1),
+                            "tags_set": tags_set,
+                            "tokens": tokens,
+                            "label": scene.scene_label,
+                        }
+                    )
 
         # 2. Sort by overall_score descending
         scored_items.sort(key=lambda x: x["overall_score"], reverse=True)
@@ -466,6 +505,87 @@ class SelectionService:
             f"Candidate generation complete for source {source_id}: {len(persisted_clips)} candidates ranked (threshold: {min_score_threshold})"
         )
         return persisted_clips
+
+    @classmethod
+    async def rank_candidates_across_sources(
+        cls,
+        db: AsyncSession,
+        source_ids: List[int],
+        max_total_candidates: int = 4,
+        min_score_threshold: float = 40.0,
+        weights: Optional[RankingWeights] = None,
+        feedback_multipliers: Optional[Dict[str, Any]] = None,
+    ) -> List[CandidateClip]:
+        """Rank and select top candidate moments globally across multiple source videos.
+        
+        Enforces:
+        1. Unified candidate generation across every source in the list.
+        2. Global sorting: pools all candidates across all sources by overall_score descending.
+        3. Cross-source theme/title token deduplication & within-source timestamp overlap prevention.
+        4. Selects up to max_total_candidates (default 4) meeting quality and rights thresholds.
+        5. Does NOT force 4 if fewer qualify.
+        """
+        all_candidates: List[CandidateClip] = []
+        for sid in source_ids:
+            cands = await cls.generate_candidates_for_source(
+                db,
+                source_id=sid,
+                min_score_threshold=min_score_threshold,
+                max_candidates=8,
+                weights=weights,
+                feedback_multipliers=feedback_multipliers,
+            )
+            all_candidates.extend(cands)
+
+        if not all_candidates:
+            return []
+
+        # Sort all candidates across all sources globally by overall_score descending
+        all_candidates.sort(key=lambda c: c.overall_score, reverse=True)
+
+        chosen_candidates: List[CandidateClip] = []
+        chosen_records: List[Dict[str, Any]] = []
+
+        for cand in all_candidates:
+            if len(chosen_candidates) >= max_total_candidates:
+                break
+
+            cand_dur = cand.duration_seconds
+            # Hard quality filter: candidate must be within 18.0 to 35.0s (target 22-30s)
+            if cand_dur < 18.0 or cand_dur > 35.0:
+                continue
+
+            # Check within-source timestamp overlap against chosen candidates of the same source
+            same_source_chosen = [r for r in chosen_records if r["source_id"] == cand.source_id]
+            if cls.has_timestamp_overlap(cand.start_time, cand.end_time, same_source_chosen):
+                continue
+
+            # Check cross-source theme / title token deduplication
+            cand_tokens = set(cand.title_suggestion.lower().replace("#shorts", "").split())
+            if cls.is_duplicate_moment(cand_tokens, cand.title_suggestion, chosen_records):
+                continue
+
+            # Approve this globally top-ranked candidate
+            cand.status = "approved"
+            chosen_candidates.append(cand)
+            chosen_records.append({
+                "source_id": cand.source_id,
+                "start_time": cand.start_time,
+                "end_time": cand.end_time,
+                "tokens": cand_tokens,
+                "label": cand.title_suggestion,
+                "tags_set": set(),
+            })
+
+        await db.commit()
+        for c in chosen_candidates:
+            await db.refresh(c)
+
+        logger.info(
+            f"Cross-source ranking complete across {len(source_ids)} sources: "
+            f"{len(chosen_candidates)} top moments approved out of {len(all_candidates)} candidates."
+        )
+        return chosen_candidates
 
     @staticmethod
     async def list_candidates(

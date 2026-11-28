@@ -24,7 +24,7 @@ def _is_port_open(host: str, port: int, timeout: float = 0.2) -> bool:
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(".env", "../.env", "backend/.env"),
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",
@@ -92,15 +92,23 @@ class Settings(BaseSettings):
     DB_POOL_TIMEOUT: int = Field(default=30, description="SQLAlchemy connection pool timeout in seconds")
 
     # External Provider Credentials (Optional / Configurable)
+    GOOGLE_CLIENT_ID: str = Field(default="", description="Google OAuth2 Client ID for creator onboarding")
+    GOOGLE_CLIENT_SECRET: str = Field(default="", description="Google OAuth2 Client Secret for creator onboarding")
+    CREATOR_OAUTH_REDIRECT_URI: str = Field(
+        default="http://localhost:8000/api/v1/discovery/creators/oauth/callback",
+        description="Google OAuth2 redirect URI for creator onboarding callback",
+    )
     YOUTUBE_API_KEY: str = Field(default="", description="YouTube Data API v3 key (optional, public feeds used as fallback)")
     YOUTUBE_CLIENT_ID: str = Field(default="", description="Google OAuth2 Client ID for publishing")
     YOUTUBE_CLIENT_SECRET: str = Field(default="", description="Google OAuth2 Client Secret for publishing")
-    YOUTUBE_REDIRECT_URI: str = Field(default="http://localhost:5173/distribution/oauth/callback", description="OAuth callback redirect URI")
+    YOUTUBE_REDIRECT_URI: str = Field(default="http://localhost:8000/api/v1/distribution/oauth/callback", description="OAuth callback redirect URI")
     MOCK_YOUTUBE_PUBLISHING: bool = Field(default=False, description="Enable simulated publishing provider for safe offline test execution")
     GEMINI_API_KEY: str = Field(default="", description="Gemini API Key for multimodal scene analysis")
 
     # Channel & Pipeline Configuration
     PRIMARY_CHANNEL_NAME: str = Field(default="Astro Rebel", description="Target YouTube publishing channel")
+    PRIMARY_CHANNEL_ID: str = Field(default="UCNnzSZVbCPwVtluQZNfiiWg", description="Canonical YouTube Channel ID for Astro Rebel")
+    PRIMARY_CHANNEL_HANDLE: str = Field(default="@Astro_Rebel-e3e", description="Canonical YouTube Handle for Astro Rebel")
     TARGET_SHORTS_PER_DAY: int = Field(default=4, description="Target daily scheduled shorts count")
     TIMEZONE: str = Field(default="Asia/Kolkata", description="Platform primary scheduling timezone")
     DEFAULT_PUBLISH_SLOTS: List[str] = Field(
@@ -129,10 +137,45 @@ class Settings(BaseSettings):
     MAX_CONCURRENT_RENDERS: int = Field(default=2, description="Maximum concurrent video render jobs")
     WORKFLOW_RETRY_LIMIT: int = Field(default=3, description="Maximum retries for recoverable workflow steps")
 
-    # Media & Rendering Tools
+    # Media & Rendering Tools (HD Rendering Engine)
     FFMPEG_PATH: Optional[str] = Field(
         default=None,
         description="Explicit path to ffmpeg binary. If None, resolves via imageio-ffmpeg or system PATH.",
+    )
+    DEFAULT_RENDER_RESOLUTION: str = Field(
+        default="1440x2560",
+        description="Default target 9:16 vertical resolution (720x1280 | 1080x1920 | 1440x2560 | 2160x3840)",
+    )
+    DEFAULT_RENDER_LAYOUT: str = Field(
+        default="blurred_backdrop",
+        description="Default framing layout style (blurred_backdrop | crop_center | crop_shooter)",
+    )
+    RENDER_ENCODER: str = Field(
+        default="libx264",
+        description="Default video encoder (libx264 | h264_nvenc)",
+    )
+    RENDER_PRESET: str = Field(
+        default="slow",
+        description="FFmpeg encoding preset (slow | medium | fast | p5 | p6)",
+    )
+    RENDER_CRF: int = Field(
+        default=17,
+        description="Constant Rate Factor for visual quality (17 = high fidelity)",
+    )
+    RENDER_MAXRATE: str = Field(default="25M", description="FFmpeg max video bitrate limit")
+    RENDER_BUFSIZE: str = Field(default="50M", description="FFmpeg video buffer size")
+    RENDER_TUNE: str = Field(default="film", description="FFmpeg x264 tune profile")
+    RENDER_AUDIO_BITRATE: str = Field(default="320k", description="Audio encoding bitrate")
+    RENDER_AUDIO_SAMPLERATE: int = Field(default=48000, description="Audio sample rate in Hz")
+    RENDER_AUDIO_LUFS: float = Field(default=-14.0, description="Target integrated loudness in LUFS")
+    RENDER_AUDIO_TRUE_PEAK: float = Field(default=-1.5, description="Target true peak limit in dBTP")
+    RENDER_SHARPEN_FILTER: str = Field(
+        default="unsharp=3:3:0.35:3:3:0.0",
+        description="Lanczos post-scaling unsharp mask filter",
+    )
+    RENDER_LANCZOS_FLAGS: str = Field(
+        default="lanczos+accurate_rnd+full_chroma_int+full_chroma_inp",
+        description="High-quality Lanczos scaling and chroma interpolation flags",
     )
 
     def get_ffmpeg_executable(self) -> str:

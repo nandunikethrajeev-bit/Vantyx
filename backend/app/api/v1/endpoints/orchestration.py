@@ -167,3 +167,27 @@ async def recover_stalled_workflows(db: AsyncSession = Depends(get_db)):
         "recovered_count": recovered,
         "message": f"Successfully recovered {recovered} stalled workflow(s)",
     }
+
+
+@router.get("/scheduler/status", summary="Get Autonomous Background Scheduler Status")
+async def get_scheduler_status():
+    """Retrieve operational status, active triggers, and health of the in-process background scheduler."""
+    from app.core.scheduler import AutonomousScheduler
+    return AutonomousScheduler.get_status()
+
+
+@router.post("/scheduler/start", summary="Start Autonomous Background Scheduler")
+async def start_scheduler():
+    """Manually start or resume the background scheduler loop."""
+    from app.core.scheduler import AutonomousScheduler
+    AutonomousScheduler.start()
+    return {"status": "started", "scheduler": AutonomousScheduler.get_status()}
+
+
+@router.post("/scheduler/stop", summary="Stop Autonomous Background Scheduler")
+async def stop_scheduler():
+    """Manually pause the background scheduler loop."""
+    from app.core.scheduler import AutonomousScheduler
+    AutonomousScheduler.stop()
+    return {"status": "stopped", "scheduler": AutonomousScheduler.get_status()}
+

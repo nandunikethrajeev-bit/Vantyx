@@ -20,6 +20,14 @@ from app.db.models.intelligence import VideoScene
 from app.db.models.production import RenderJob
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
+from app.modules.production.hd_rendering_engine import (
+    DEFAULT_LANCZOS_FLAGS,
+    DEFAULT_SHARPEN_FILTER,
+    HDRenderConfig,
+    HDRenderResult,
+    HDRenderingEngine,
+)
+from app.modules.production.quality_gate import QualityControlService, QualityValidationError
 from app.schemas.production import RenderSettingsInput
 
 
@@ -53,25 +61,25 @@ class ProductionService(ProductionServiceInterface):
         layout_style: str = "blurred_backdrop",
         src_width: Optional[int] = None,
         src_height: Optional[int] = None,
+        target_width: Optional[int] = None,
+        target_height: Optional[int] = None,
+        crop_x_offset_pct: float = 0.5,
     ) -> str:
         """Construct universal aspect-ratio agnostic video filtergraph for 9:16 vertical framing.
         
-        Seamlessly handles 16:9 widescreen, 21:9 ultra-wide, 4:3 legacy, and native 9:16 vertical
-        without distortion or letterboxing defects.
+        Seamlessly delegates to HDRenderingEngine with Lanczos scaling, sharpening, and square pixels.
         """
-        # If input is already native vertical (9:16 within 5% tolerance), direct scale to 1080x1920
-        if src_width and src_height and abs((src_width / src_height) - (9 / 16)) < 0.05:
-            return "[0:v]scale=1080:1920,setsar=1[v]"
-
-        if layout_style == "crop_center":
-            # Crop 9:16 strip from center and scale to 1080x1920
-            return "[0:v]crop=in_h*(9/16):in_h,scale=1080:1920,setsar=1[v]"
-
-        # Default: blurred backdrop fill with crisp aspect-preserved center foreground
-        return (
-            "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5[bg];"
-            "[0:v]scale=1080:1920:force_original_aspect_ratio=decrease[fg];"
-            "[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]"
+        tw = target_width or 1080 if (target_width is None and target_height is None) else (target_width or 1440)
+        th = target_height or 1920 if (target_width is None and target_height is None) else (target_height or 2560)
+        return HDRenderingEngine.build_video_filtergraph(
+            layout_style=layout_style,
+            target_width=tw,
+            target_height=th,
+            src_width=src_width,
+            src_height=src_height,
+            crop_x_offset_pct=crop_x_offset_pct,
+            lanczos_flags=settings.RENDER_LANCZOS_FLAGS,
+            sharpen_filter=settings.RENDER_SHARPEN_FILTER,
         )
 
     # ---------------- Core Render Execution ----------------
@@ -83,7 +91,7 @@ class ProductionService(ProductionServiceInterface):
         candidate_id: int,
         render_settings: Optional[RenderSettingsInput] = None,
     ) -> RenderJob:
-        """Execute FFmpeg render workflow for a candidate clip."""
+        """Execute single-pass HD render workflow for a candidate clip."""
         config = render_settings or RenderSettingsInput()
 
         # 1. Fetch Candidate and Source
@@ -95,6 +103,9 @@ class ProductionService(ProductionServiceInterface):
         if not source:
             raise ValueError(f"Source video ID {candidate.source_id} not found")
 
+        # Parse target resolution dimensions
+        target_w, target_h = HDRenderingEngine.parse_resolution(config.resolution)
+
         # 2. Prepare Storage Directories
         export_dir = Path(settings.EXPORT_DIR).resolve()
         export_dir.mkdir(parents=True, exist_ok=True)
@@ -105,82 +116,84 @@ class ProductionService(ProductionServiceInterface):
         output_path = export_dir / output_filename
         thumb_path = export_dir / thumb_filename
 
-        # 3. Create RenderJob Record
+        # 3. Check Local Source or Attempt Authorized yt-dlp Acquisition
+        local_file = source.local_video_path
+        has_local_file = bool(local_file and os.path.exists(local_file))
+
+        if not has_local_file and not source.is_synthetic:
+            try:
+                from app.modules.media_resolution.yt_dlp_acquisition import YtDlpAcquisitionService
+                acquired_path = await YtDlpAcquisitionService.acquire_source_media(
+                    db=db,
+                    source=source,
+                    start_time=candidate.start_time,
+                    end_time=candidate.end_time,
+                    force_range_download=False,
+                )
+                if acquired_path and os.path.exists(acquired_path):
+                    local_file = acquired_path
+                    has_local_file = True
+            except Exception as acq_err:
+                logger.debug(f"Media acquisition note for source {source.id}: {acq_err}")
+
+        # 4. Create RenderJob Tracking Record
         job = RenderJob(
             candidate_id=candidate_id,
             source_id=source.id,
             status="rendering",
             progress_pct=15.0,
-            resolution=config.resolution,
+            resolution=f"{target_w}x{target_h}",
             format_aspect="9:16",
             layout_style=config.layout_style,
             has_burned_subtitles=config.has_burned_subtitles,
+            is_synthetic=bool(source.is_synthetic) or (not has_local_file),
         )
         db.add(job)
         await db.commit()
         await db.refresh(job)
 
         ffmpeg_exe = settings.get_ffmpeg_executable()
-        duration = max(1.0, round(candidate.end_time - candidate.start_time, 2))
 
         try:
-            # 4. Determine Input Stream Source
-            local_file = source.local_video_path
-            has_local_file = local_file and os.path.exists(local_file)
-            job.is_synthetic = bool(source.is_synthetic) or (not has_local_file)
-
-            filtergraph = cls.build_video_filtergraph(
+            # 5. Build HD Render Config Profile
+            hd_config = HDRenderConfig(
+                resolution=f"{target_w}x{target_h}",
                 layout_style=config.layout_style,
+                crop_x_offset_pct=getattr(config, "crop_x_offset_pct", 0.5),
+                encoder=getattr(config, "encoder", settings.RENDER_ENCODER),
+                preset=getattr(config, "preset", settings.RENDER_PRESET),
+                crf=getattr(config, "crf", settings.RENDER_CRF),
+                tune=settings.RENDER_TUNE,
+                max_rate=settings.RENDER_MAXRATE,
+                buf_size=settings.RENDER_BUFSIZE,
+                lanczos_flags=settings.RENDER_LANCZOS_FLAGS,
+                sharpen_filter=settings.RENDER_SHARPEN_FILTER,
+                normalize_audio=config.normalize_audio,
+                audio_bitrate=settings.RENDER_AUDIO_BITRATE,
+                audio_samplerate=settings.RENDER_AUDIO_SAMPLERATE,
+                loudnorm_i=settings.RENDER_AUDIO_LUFS,
+                loudnorm_tp=settings.RENDER_AUDIO_TRUE_PEAK,
+                has_burned_subtitles=config.has_burned_subtitles,
+            )
+
+            # 6. Execute Single-Pass HD Render
+            logger.info(f"Starting single-pass HD render job {job.id} for candidate {candidate_id} at {target_w}x{target_h}")
+            render_res = HDRenderingEngine.execute_render(
+                input_path=str(local_file) if has_local_file else "",
+                output_path=str(output_path),
+                start_time=candidate.start_time,
+                end_time=candidate.end_time,
+                config=hd_config,
                 src_width=getattr(source, "width", None),
                 src_height=getattr(source, "height", None),
+                is_synthetic=job.is_synthetic,
+                timeout_seconds=300,
             )
-            audio_filter = "loudnorm=I=-14:LRA=11:TP=-1.5" if config.normalize_audio else "anull"
 
-            if has_local_file:
-                # Real source video trimming
-                cmd = [
-                    ffmpeg_exe, "-y",
-                    "-ss", str(candidate.start_time),
-                    "-to", str(candidate.end_time),
-                    "-i", str(local_file),
-                    "-filter_complex", f"{filtergraph};[0:a]{audio_filter}[a]",
-                    "-map", "[v]",
-                    "-map", "[a]",
-                    "-c:v", "libx264",
-                    "-preset", "fast",
-                    "-pix_fmt", "yuv420p",
-                    "-c:a", "aac",
-                    "-b:a", "192k",
-                    str(output_path),
-                ]
-            else:
-                # Synthetic realistic test generator for standalone/un-downloaded gameplay
-                # Generates 1080x1920 vertical pattern with test tone and normalization
-                cmd = [
-                    ffmpeg_exe, "-y",
-                    "-f", "lavfi",
-                    "-i", f"testsrc=size=1920x1080:rate=30:duration={duration}",
-                    "-f", "lavfi",
-                    "-i", f"sine=frequency=800:duration={duration}",
-                    "-filter_complex", f"{filtergraph};[1:a]{audio_filter}[a]",
-                    "-map", "[v]",
-                    "-map", "[a]",
-                    "-c:v", "libx264",
-                    "-preset", "ultrafast",
-                    "-pix_fmt", "yuv420p",
-                    "-c:a", "aac",
-                    "-b:a", "192k",
-                    str(output_path),
-                ]
+            if not render_res.is_success:
+                raise RuntimeError(render_res.error_message or "HD Rendering failed")
 
-            logger.info(f"Starting video render job {job.id} for candidate {candidate_id}")
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-
-            if result.returncode != 0:
-                err_detail = result.stderr[-500:] if result.stderr else "FFmpeg failed with unknown error"
-                raise RuntimeError(f"FFmpeg render error: {err_detail}")
-
-            # 5. Extract Thumbnail Frame
+            # 7. Extract High-Quality Thumbnail Frame
             thumb_cmd = [
                 ffmpeg_exe, "-y",
                 "-ss", "0.5",
@@ -191,14 +204,13 @@ class ProductionService(ProductionServiceInterface):
             ]
             subprocess.run(thumb_cmd, capture_output=True, text=True, timeout=15)
 
-            # 6. Validate output file existence and integrity
-            if not output_path.exists() or output_path.stat().st_size < 1024:
-                raise RuntimeError(
-                    f"FFmpeg render produced an invalid or empty file at {output_path} "
-                    f"(size: {output_path.stat().st_size if output_path.exists() else 0} bytes)"
-                )
+            # 8. Strict Quality Gate Inspection
+            qc_report = QualityControlService.inspect_media_file(str(output_path))
+            if not qc_report.is_valid:
+                reasons = "; ".join(qc_report.rejection_reasons)
+                raise QualityValidationError(f"Rendered Short failed quality gate: {reasons}")
 
-            # 7. Mark Job Completed & Candidate Produced
+            # 9. Mark Job Completed & Candidate Produced
             job.status = "completed"
             job.progress_pct = 100.0
             job.output_file_path = str(output_path)
@@ -209,12 +221,19 @@ class ProductionService(ProductionServiceInterface):
             await db.commit()
             await db.refresh(job)
 
-            logger.info(f"Render job {job.id} finished successfully: {output_path.name}")
+            logger.info(
+                f"HD Render job {job.id} finished successfully: {output_path.name} "
+                f"({target_w}x{target_h}, {render_res.render_time_seconds}s)"
+            )
             return job
 
         except Exception as exc:
             logger.error(f"Render job {job.id} failed: {exc}")
             job.status = "failed"
+            job.error_message = str(exc)
+            await db.commit()
+            await db.refresh(job)
+            raise
             job.error_message = str(exc)
             await db.commit()
             await db.refresh(job)

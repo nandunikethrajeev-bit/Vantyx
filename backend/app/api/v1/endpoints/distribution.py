@@ -1,9 +1,12 @@
 """VANTYX Distribution & YouTube Publishing Endpoints."""
 
 from datetime import datetime
+import urllib.parse
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.logging import logger
 from app.db.session import get_db
 from app.modules.distribution.service import (
     DistributionService,
@@ -37,6 +40,74 @@ async def get_oauth_url(
     return OAuthUrlResponse(**info)
 
 
+@router.get(
+    "/oauth/callback",
+    summary="Handle Google OAuth Authorization Callback via Browser Redirect",
+)
+async def oauth_callback_browser(
+    code: Optional[str] = Query(None, description="Google OAuth authorization code"),
+    state: Optional[str] = Query(None, description="CSRF state token"),
+    error: Optional[str] = Query(None, description="Google OAuth error response"),
+    request: Request = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Processes browser redirects from Google's OAuth 2.0 authorization server.
+    
+    Upon successful consent, Google redirects the browser to this endpoint via HTTP GET with ?code=...&state=...
+    Exchanges code for encrypted credentials and redirects back to the Distribution dashboard.
+    """
+    frontend_url = "http://localhost:5173/distribution"
+
+    # 1. Handle error response returned by Google (e.g. access_denied)
+    if error:
+        logger.warning(f"Google OAuth authorization denied or failed: {error}")
+        if request and "application/json" in request.headers.get("accept", "") and "text/html" not in request.headers.get("accept", ""):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Google OAuth authorization rejected: {error}",
+            )
+        return RedirectResponse(
+            url=f"{frontend_url}?error={urllib.parse.quote(error)}",
+            status_code=status.HTTP_302_FOUND,
+        )
+
+    # 2. Handle missing code parameter
+    if not code:
+        if request and "application/json" in request.headers.get("accept", "") and "text/html" not in request.headers.get("accept", ""):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing authorization code in OAuth callback",
+            )
+        return RedirectResponse(
+            url=f"{frontend_url}?error=missing_code",
+            status_code=status.HTTP_302_FOUND,
+        )
+
+    # 3. Exchange code for credentials and channel metadata
+    try:
+        account = await DistributionService.exchange_oauth_code(db, code=code, state=state)
+        # If client explicitly requested JSON (programmatic integration test), return model
+        if request and "application/json" in request.headers.get("accept", "") and "text/html" not in request.headers.get("accept", ""):
+            return YouTubeAccountResponse.model_validate(account)
+        # Otherwise redirect the user's browser back to the distribution dashboard
+        return RedirectResponse(
+            url=f"{frontend_url}?connected=true",
+            status_code=status.HTTP_302_FOUND,
+        )
+    except Exception as exc:
+        logger.error(f"Distribution OAuth exchange failed: {exc}", exc_info=True)
+        if request and "application/json" in request.headers.get("accept", "") and "text/html" not in request.headers.get("accept", ""):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"OAuth code exchange failed: {exc}",
+            )
+        err_msg = urllib.parse.quote(str(exc))
+        return RedirectResponse(
+            url=f"{frontend_url}?error={err_msg}",
+            status_code=status.HTTP_302_FOUND,
+        )
+
+
 @router.post(
     "/oauth/callback",
     response_model=YouTubeAccountResponse,
@@ -60,26 +131,122 @@ async def oauth_callback(
     "/oauth/status",
     summary="Get Connected YouTube Channel Identity",
 )
+@router.get(
+    "/channel",
+    summary="Get Connected YouTube Channel Identity (Alias)",
+)
 async def get_channel_status(
     db: AsyncSession = Depends(get_db),
 ):
+    from app.core.config import settings
+
     account = await DistributionService.get_connected_account(db)
+    target_name = settings.PRIMARY_CHANNEL_NAME
+    target_id = settings.PRIMARY_CHANNEL_ID
+    target_handle = settings.PRIMARY_CHANNEL_HANDLE
+
     if not account:
         return {
             "authorized": False,
             "channel": None,
-            "message": "No active YouTube channel connected.",
+            "target_channel": {
+                "name": target_name,
+                "handle": target_handle,
+                "channel_id": target_id,
+            },
+            "is_target_channel_matched": False,
+            "message": f"No active YouTube channel connected. Authorize {target_name} to enable publishing.",
         }
+
+    is_matched = bool(
+        account.channel_id == target_id
+        or (account.channel_handle and account.channel_handle.lower() == target_handle.lower())
+        or target_name.lower() in account.channel_title.lower()
+    )
+
     return {
-        "authorized": True,
+        "authorized": bool(account.is_active),
         "channel": YouTubeAccountResponse.model_validate(account),
-        "message": f"Connected to {account.channel_title}",
+        "target_channel": {
+            "name": target_name,
+            "handle": target_handle,
+            "channel_id": target_id,
+        },
+        "is_target_channel_matched": is_matched,
+        "message": (
+            f"Connected to {account.channel_title} ({account.channel_handle or account.channel_id})"
+            if is_matched
+            else f"Channel Mismatch: Connected to '{account.channel_title}' ({account.channel_handle or account.channel_id}), but target channel is '{target_name}' ({target_handle}). Authorize {target_name} to publish."
+        ),
+    }
+
+
+@router.get(
+    "/accounts",
+    summary="List All Authorized YouTube Channels",
+)
+@router.get(
+    "/channels",
+    summary="List All Authorized YouTube Channels (Alias)",
+)
+async def list_authorized_channels(
+    db: AsyncSession = Depends(get_db),
+):
+    from app.core.config import settings
+
+    accounts = await DistributionService.list_authorized_accounts(db)
+    return {
+        "target_channel": {
+            "name": settings.PRIMARY_CHANNEL_NAME,
+            "handle": settings.PRIMARY_CHANNEL_HANDLE,
+            "channel_id": settings.PRIMARY_CHANNEL_ID,
+        },
+        "accounts": [
+            {
+                **YouTubeAccountResponse.model_validate(acc).model_dump(),
+                "is_target_match": bool(
+                    acc.channel_id == settings.PRIMARY_CHANNEL_ID
+                    or (acc.channel_handle and acc.channel_handle.lower() == settings.PRIMARY_CHANNEL_HANDLE.lower())
+                    or settings.PRIMARY_CHANNEL_NAME.lower() in acc.channel_title.lower()
+                ),
+            }
+            for acc in accounts
+        ],
+    }
+
+
+@router.post(
+    "/channel/select",
+    summary="Select Active YouTube Channel for Publishing",
+)
+@router.post(
+    "/accounts/select",
+    summary="Select Active YouTube Channel for Publishing (Alias)",
+)
+async def select_channel(
+    channel_id: str = Query(..., description="Channel ID to activate"),
+    db: AsyncSession = Depends(get_db),
+):
+    account = await DistributionService.select_active_account(db, channel_id=channel_id)
+    if not account:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Channel {channel_id} is not among authorized accounts.",
+        )
+    return {
+        "success": True,
+        "active_channel": YouTubeAccountResponse.model_validate(account),
+        "message": f"Switched active channel to {account.channel_title} ({account.channel_id}).",
     }
 
 
 @router.post(
     "/oauth/disconnect",
     summary="Disconnect YouTube Channel",
+)
+@router.post(
+    "/disconnect",
+    summary="Disconnect YouTube Channel (Alias)",
 )
 async def disconnect_channel(
     db: AsyncSession = Depends(get_db),
@@ -95,18 +262,28 @@ async def disconnect_channel(
     response_model=DailySlotsResponse,
     summary="Get Daily Publishing Slots in Asia/Kolkata",
 )
+@router.get(
+    "/slots",
+    response_model=DailySlotsResponse,
+    summary="Get Daily Publishing Slots in Asia/Kolkata (Alias)",
+)
 async def get_daily_slots(
     date: Optional[str] = Query(
         None,
         description="Target date in YYYY-MM-DD (defaults to today in Asia/Kolkata)",
     ),
+    target_date: Optional[str] = Query(
+        None,
+        description="Alias for date parameter (target_date)",
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> DailySlotsResponse:
-    if not date:
+    target = date or target_date
+    if not target:
         now_kolkata = datetime.now(TimezoneHelper.KOLKATA_TZ)
-        date = now_kolkata.strftime("%Y-%m-%d")
+        target = now_kolkata.strftime("%Y-%m-%d")
 
-    return await DistributionService.get_daily_slots(db, date)
+    return await DistributionService.get_daily_slots(db, target)
 
 
 @router.post(
@@ -132,6 +309,11 @@ async def create_schedule(
     "/schedule",
     response_model=List[PublishScheduleResponse],
     summary="List Scheduled Publications",
+)
+@router.get(
+    "/schedules",
+    response_model=List[PublishScheduleResponse],
+    summary="List Scheduled Publications (Alias)",
 )
 async def list_schedules(
     status: Optional[str] = Query(None, description="scheduled | publishing | published | failed | cancelled"),
@@ -185,11 +367,12 @@ async def cancel_schedule(
 async def publish_video(
     schedule_id: int,
     force_mock: bool = Query(False, description="Force mock upload execution"),
+    force_live: bool = Query(False, description="Force live YouTube upload execution with explicit operator consent"),
     db: AsyncSession = Depends(get_db),
 ) -> PublishTriggerResponse:
     try:
         schedule = await DistributionService.execute_publishing_upload(
-            db=db, schedule_id=schedule_id, force_mock=force_mock
+            db=db, schedule_id=schedule_id, force_mock=force_mock, force_live=force_live
         )
         return PublishTriggerResponse(
             schedule_id=schedule.id,

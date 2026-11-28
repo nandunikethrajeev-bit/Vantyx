@@ -32,9 +32,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.warning(f"Security Notice: {msg}")
     try:
         await init_db()
+        # Start persistent in-process autonomous background scheduler
+        from app.core.scheduler import AutonomousScheduler
+        AutonomousScheduler.start()
     except Exception as exc:
-        logger.warning(f"Database initialization deferred: {exc}")
+        logger.warning(f"Database/Scheduler initialization deferred: {exc}")
     yield
+    # Graceful teardown
+    from app.core.scheduler import AutonomousScheduler
+    AutonomousScheduler.stop()
     logger.info(f"Shutting down {settings.PROJECT_NAME} backend gracefully")
 
 

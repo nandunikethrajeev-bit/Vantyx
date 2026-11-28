@@ -7,16 +7,78 @@ from starlette.testclient import TestClient
 
 
 def test_oauth_endpoints(sync_client: TestClient):
-    """Verify OAuth URL retrieval and channel status endpoints."""
+    """Verify OAuth URL retrieval, redirect URI exactness, and browser/API callback handling."""
+    # 1. Inspect generated authorization URL
     url_resp = sync_client.get("/api/v1/distribution/oauth/url")
     assert url_resp.status_code == 200
     data = url_resp.json()
-    assert "configured" in data
+    assert data["configured"] is True
+    auth_url = data["auth_url"]
+    assert "accounts.google.com" in auth_url
+    assert "redirect_uri=http%3A%2F%2Flocalhost%3A8000%2Fapi%2Fv1%2Fdistribution%2Foauth%2Fcallback" in auth_url
+    assert "scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fyoutube.upload+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fyoutube.readonly" in auth_url
+    assert "prompt=select_account" in auth_url
 
+    # 2. Test GET browser redirect callback (Google redirects browser here)
+    get_cb_resp = sync_client.get(
+        "/api/v1/distribution/oauth/callback?code=mock_auth_code_browser&state=test_state",
+        headers={"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
+        follow_redirects=False,
+    )
+    assert get_cb_resp.status_code == 302
+    assert "http://localhost:5173/distribution?connected=true" in get_cb_resp.headers["location"]
+
+    # 3. Test GET API callback returning JSON
+    get_api_resp = sync_client.get(
+        "/api/v1/distribution/oauth/callback?code=mock_auth_code_api&state=test_state",
+        headers={"Accept": "application/json"},
+    )
+    assert get_api_resp.status_code == 200
+    json_data = get_api_resp.json()
+    assert json_data["channel_title"] == "Astro Rebel"
+
+    # 4. Test POST programmatic callback
+    post_cb_resp = sync_client.post(
+        "/api/v1/distribution/oauth/callback",
+        json={"code": "mock_auth_code_post", "state": "test_state"},
+    )
+    assert post_cb_resp.status_code == 200
+    post_data = post_cb_resp.json()
+    assert post_data["channel_title"] == "Astro Rebel"
+
+    # 5. Verify connected status endpoint
     status_resp = sync_client.get("/api/v1/distribution/oauth/status")
     assert status_resp.status_code == 200
     status_data = status_resp.json()
-    assert "authorized" in status_data
+    assert status_data["authorized"] is True
+    assert status_data["channel"]["channel_title"] == "Astro Rebel"
+
+    # 6. Verify alias endpoint and channel match
+    alias_resp = sync_client.get("/api/v1/distribution/channel")
+    assert alias_resp.status_code == 200
+    alias_data = alias_resp.json()
+    assert alias_data["authorized"] is True
+    assert alias_data["channel"]["channel_title"] == "Astro Rebel"
+    assert alias_data["is_target_channel_matched"] is True
+
+    # 7. Test listing accounts and selection endpoints
+    accounts_resp = sync_client.get("/api/v1/distribution/accounts")
+    assert accounts_resp.status_code == 200
+    accounts_data = accounts_resp.json()
+    assert "accounts" in accounts_data
+    assert len(accounts_data["accounts"]) > 0
+
+    sel_resp = sync_client.post(f"/api/v1/distribution/channel/select?channel_id={accounts_data['accounts'][0]['channel_id']}")
+    assert sel_resp.status_code == 200
+
+    # 8. Test OAuth error redirect from Google
+    err_cb_resp = sync_client.get(
+        "/api/v1/distribution/oauth/callback?error=access_denied",
+        headers={"Accept": "text/html"},
+        follow_redirects=False,
+    )
+    assert err_cb_resp.status_code == 302
+    assert "error=access_denied" in err_cb_resp.headers["location"]
 
 
 def test_daily_slots_endpoint(sync_client: TestClient):

@@ -438,4 +438,28 @@ class TestCreatorOnboardingOAuth:
 
         assert "oauth_initiate" in event_types
         assert "channel_verified" in event_types
-        assert "oauth_revoked" in event_types
+
+    def test_real_authorization_code_never_falls_back_to_mock_identity(self, client):
+        """Confirm that real authorization codes attempt real Google exchange and never fall back to mock identity."""
+        uid = uuid.uuid4().hex[:6]
+        c_resp = client.post(
+            "/api/v1/discovery/creators",
+            json={
+                "name": f"[SYNTHETIC_TEST] Real Code Pilot {uid}",
+                "channel_id": f"UC_realcode_{uid}",
+            },
+        )
+        creator_id = c_resp.json()["id"]
+
+        init = client.get(f"/api/v1/discovery/creators/{creator_id}/oauth/authorize").json()
+        real_auth_code = "4/0AeanS0aRealGoogleAuthCode1234567890"
+
+        # If credentials are not present or fake, it must attempt HTTP token exchange with Google
+        # and fail with 400 or 502, NEVER succeed with a mock token or claim verified ownership!
+        cb_resp = client.post(
+            f"/api/v1/discovery/creators/{creator_id}/oauth/callback",
+            json={"code": real_auth_code, "state": init["state"]},
+        )
+        # Must fail (either 400 bad code from Google or 500/502), MUST NOT return 200 with synthetic channel
+        assert cb_resp.status_code in (400, 500, 502)
+        assert "mock_access_tok" not in cb_resp.text

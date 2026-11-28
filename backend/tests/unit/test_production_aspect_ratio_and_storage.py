@@ -33,9 +33,11 @@ def test_universal_aspect_ratio_filtergraph_4_3_retro():
 
 
 def test_native_vertical_9_16_direct_scaling():
-    """Verify native vertical video skips blur backdrop and scales directly."""
+    """Verify native vertical video skips blur backdrop and applies HD Lanczos scaling."""
     fg = ProductionService.build_video_filtergraph(layout_style="blurred_backdrop", src_width=1080, src_height=1920)
-    assert fg == "[0:v]scale=1080:1920,setsar=1[v]"
+    assert "scale=1080:1920" in fg
+    assert "lanczos" in fg
+    assert "setsar=1" in fg
 
 
 @pytest.mark.asyncio

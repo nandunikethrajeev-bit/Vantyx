@@ -86,9 +86,14 @@ class OrchestrationService:
                 filled_count=0,
                 slot_assignments=default_slots,
             )
-            db.add(plan)
-            await db.commit()
-            await db.refresh(plan)
+            try:
+                db.add(plan)
+                await db.commit()
+                await db.refresh(plan)
+            except Exception:
+                await db.rollback()
+                stmt = select(DailyPublishingPlan).where(DailyPublishingPlan.plan_date == plan_date)
+                plan = (await db.execute(stmt)).scalar_one_or_none()
 
         return plan
 
@@ -468,7 +473,7 @@ class OrchestrationService:
                     render_settings=RenderSettingsInput(
                         layout_style="blurred_backdrop",
                         normalize_audio=True,
-                        resolution="1080x1920",
+                        resolution=settings.DEFAULT_RENDER_RESOLUTION,
                     ),
                 )
                 rendered_jobs.append(job)
@@ -519,12 +524,13 @@ class OrchestrationService:
             select(RenderJob)
             .where(RenderJob.status == "completed")
             .order_by(RenderJob.id.desc())
-            .limit(10)
+            .limit(20)
         )
         completed_renders = list((await db.execute(render_stmt)).scalars().all())
 
         scheduled_count = 0
         scheduled_schedules = []
+        used_source_ids = set()
 
         for job in completed_renders:
             # 1. Check if candidate or job is already scheduled
@@ -533,6 +539,15 @@ class OrchestrationService:
                 PublishSchedule.status.in_(["scheduled", "published"]),
             )
             if (await db.execute(sched_check)).scalars().first():
+                continue
+
+            # Candidate and source lookup for source rotation
+            candidate = await db.get(CandidateClip, job.candidate_id)
+            if not candidate:
+                continue
+
+            # Source Rotation Guard: avoid back-to-back clips from the same source video
+            if candidate.source_id in used_source_ids and len(completed_renders) > 4:
                 continue
 
             # 2. Find first unfilled slot in the daily plan
@@ -544,14 +559,19 @@ class OrchestrationService:
                     break
 
             if not target_slot:
-                # All 4 slots filled for today
+                # All slots filled for today (target 4 reached)
                 break
 
-            # 3. Check Publishing Eligibility (Strict Gate - blocks synthetic media)
+            # 3. Check Publishing Eligibility & FFprobe Quality
             try:
                 await DistributionService.verify_publishing_eligibility(
                     db, job.candidate_id, job.id
                 )
+                from app.modules.production.quality_gate import QualityControlService
+                if job.output_file_path:
+                    q_report = QualityControlService.inspect_media_file(job.output_file_path)
+                    if not q_report.is_valid:
+                        raise PublishingEligibilityError(f"Quality gate rejection: {'; '.join(q_report.rejection_reasons)}")
             except PublishingEligibilityError as pe:
                 await cls.log_event(
                     db,
@@ -562,7 +582,7 @@ class OrchestrationService:
                 continue
 
             # 4. Schedule short for slot
-            candidate = await db.get(CandidateClip, job.candidate_id)
+            used_source_ids.add(candidate.source_id)
             title = (
                 f"GTA 6: {candidate.title_suggestion} #Shorts"
                 if candidate and candidate.title_suggestion

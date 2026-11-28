@@ -68,17 +68,17 @@ async def test_provider_identity_and_fallback_transparency():
 def test_heuristic_single_scene_and_duration_partitioning():
     """Verify single continuous footage handling and duration partitioning without cuts."""
     source_short = VideoSource(
-        video_id="continuous_test_60s",
+        video_id="continuous_test_30s",
         title="Vice City Bank Heist Pursuit",
-        duration_seconds=60,
+        duration_seconds=30,
         source_url="file:///continuous.mp4",
     )
     import asyncio
     scenes_short = asyncio.run(HeuristicAIProvider().analyze_video(source_short))
-    # A 60s video without visual cuts is treated as continuous uncut footage
+    # A <=30s video without visual cuts is treated as continuous uncut footage
     assert len(scenes_short) == 1
     assert scenes_short[0]["start_time"] == 0.0
-    assert scenes_short[0]["end_time"] == 60.0
+    assert scenes_short[0]["end_time"] == 30.0
     assert "Continuous" in scenes_short[0]["scene_label"]
     assert scenes_short[0]["speech_transcript"] is None
 

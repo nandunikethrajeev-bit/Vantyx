@@ -204,13 +204,18 @@ class CreatorOAuthService:
         client_id, client_secret, _ = cls.get_oauth_client_config()
 
         # 2. Token Exchange & Authenticated Channel Retrieval
-        is_simulated = (
-            code.startswith("mock_auth_code_")
-            or not client_id
-            or getattr(settings, "MOCK_YOUTUBE_PUBLISHING", False)
-        )
+        # Simulated test flow is ONLY permitted for synthetic test codes ('mock_auth_code_*')
+        # in test environments without credentials. A real Google authorization code must NEVER
+        # be hijacked or fall back to simulated credentials, regardless of MOCK_YOUTUBE_PUBLISHING.
+        is_simulated = code.startswith("mock_auth_code_") or (not client_id and not client_secret)
 
         if is_simulated:
+            # If a real authorization code arrived but credentials are missing, fail explicitly
+            if not code.startswith("mock_auth_code_"):
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Google OAuth credentials not configured on backend. Cannot process live authorization code.",
+                )
             # Developer / test mode: derive authentic channel identity without calling live Google endpoint
             raw_access = f"mock_access_tok_{creator.id}_{secrets.token_hex(8)}"
             raw_refresh = f"mock_refresh_tok_{creator.id}_{secrets.token_hex(8)}"

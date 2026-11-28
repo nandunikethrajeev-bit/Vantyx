@@ -190,44 +190,68 @@ class AutonomousPipelineService:
             item.status = "candidates_ready"
             await db.commit()
 
-            # ---------------- Stage 6: RENDERING ----------------
+            # ---------------- Stage 6: RENDERING & MULTI-CANDIDATE FALLBACK ----------------
             rendered_job: Optional[RenderJob] = None
             if auto_render_top and candidates:
-                top_candidate = max(candidates, key=lambda c: c.overall_score)
-                top_candidate.status = "approved"
-                await db.commit()
+                from app.modules.production.quality_gate import QualityControlService
+                # Sort candidates by overall score descending
+                sorted_candidates = sorted(candidates, key=lambda c: c.overall_score, reverse=True)
 
-                item.status = "rendering"
-                await db.commit()
+                chosen_candidate = None
+                for idx, cand in enumerate(sorted_candidates[:4]):
+                    logger.info(f"Attempting production render for candidate #{cand.id} (Rank {idx+1}/{len(candidates)})")
+                    cand.status = "approved"
+                    await db.commit()
 
-                rendered_job = await ProductionService.execute_render(
-                    db, candidate_id=top_candidate.id
-                )
+                    item.status = "rendering"
+                    await db.commit()
 
-                # ---------------- Stage 7: OUTPUT_VALIDATION ----------------
-                if rendered_job.status != "completed" or not rendered_job.output_file_path:
+                    try:
+                        job = await ProductionService.execute_render(db, candidate_id=cand.id)
+                        if job.status == "completed" and job.output_file_path:
+                            # ---------------- Stage 7: STRICT FFPROBE QUALITY GATE ----------------
+                            report = QualityControlService.inspect_media_file(job.output_file_path)
+                            if report.is_valid:
+                                chosen_candidate = cand
+                                rendered_job = job
+                                logger.info(f"Candidate #{cand.id} passed FFprobe quality gate: 1080x1920, duration={report.duration_seconds}s")
+                                break
+                            else:
+                                logger.warning(
+                                    f"Candidate #{cand.id} rejected by quality gate: {report.rejection_reasons}. Falling back to next candidate..."
+                                )
+                                cand.status = "rejected"
+                                cand.rejection_reason = "; ".join(report.rejection_reasons)
+                                await db.commit()
+                        else:
+                            cand.status = "rejected"
+                            cand.rejection_reason = job.error_message or "Render failed"
+                            await db.commit()
+                    except Exception as r_err:
+                        logger.warning(f"Render error on candidate #{cand.id}: {r_err}. Trying fallback candidate...")
+                        cand.status = "rejected"
+                        cand.rejection_reason = str(r_err)
+                        await db.commit()
+
+                if not rendered_job:
                     item.status = "failed"
-                    item.error_message = f"Render failed: {rendered_job.error_message or 'Output file missing'}"
+                    item.error_message = "All candidate clips failed rendering or quality validation gate"
                     await db.commit()
                     return {
                         "status": "failed",
                         "item_id": item_id,
-                        "stage": "RENDER_FAILED",
+                        "stage": "QUALITY_GATE_FAILED",
                         "error": item.error_message,
                     }
 
-                out_p = Path(rendered_job.output_file_path)
-                if not out_p.exists() or out_p.stat().st_size < 1024:
-                    item.status = "failed"
-                    item.error_message = "Render output validation failed: file size < 1024 bytes"
-                    await db.commit()
-                    return {
-                        "status": "failed",
-                        "item_id": item_id,
-                        "stage": "OUTPUT_VALIDATION_FAILED",
-                    }
+            # ---------------- Stage 8: COMPLETED & AUTO-SLOT ALLOCATION ----------------
+            if rendered_job and rendered_job.status == "completed":
+                try:
+                    from app.modules.distribution.service import DistributionService
+                    await DistributionService.allocate_daily_slots_for_renders(db, [rendered_job])
+                except Exception as alloc_err:
+                    logger.warning(f"Failed to auto-allocate slot for job #{rendered_job.id}: {alloc_err}")
 
-            # ---------------- Stage 8: COMPLETED ----------------
             item.status = "completed"
             item.error_message = None
             await db.commit()
@@ -257,7 +281,7 @@ class AutonomousPipelineService:
         batch_id: str,
         auto_render_top: bool = True,
     ) -> Dict[str, Any]:
-        """Execute autonomous pipeline sequentially across all items in a batch with fault-isolation."""
+        """Execute autonomous pipeline across all items in a batch with cross-source global ranking."""
         batch = await DiscoveryService.get_batch(db, batch_id)
         if not batch:
             raise ValueError(f"Batch '{batch_id}' not found")
@@ -270,21 +294,94 @@ class AutonomousPipelineService:
         awaiting_media_count = 0
         failed_count = 0
 
+        # For multi-item batches, perform 2-phase execution:
+        # Phase 1: Ingest, resolve, verify rights, and analyze all sources without premature per-source renders.
+        # Phase 2: Pool all candidates across sources, rank globally, select top up to 4, render, and allocate daily slots.
+        is_multi_source = len(batch.items) > 1
+
         for item in batch.items:
             # Skip items already rejected during URL syntax validation or duplicate checking
             if item.status in ("rejected", "duplicate") and not item.source_id:
                 results.append({"item_id": item.id, "status": item.status, "skipped": True})
                 continue
 
-            res = await cls.process_item(db, item.id, auto_render_top=auto_render_top)
+            # In multi-source mode, analyze first without per-source auto-render
+            item_auto_render = auto_render_top if not is_multi_source else False
+            res = await cls.process_item(db, item.id, auto_render_top=item_auto_render)
             results.append(res)
 
-            if res.get("status") == "completed":
+            if res.get("status") in ("completed", "candidates_ready"):
                 completed_count += 1
-            elif res.get("status") in ("awaiting_media", "rights_pending"):
+            elif res.get("status") in ("awaiting_media", "awaiting_authorized_media", "rights_pending"):
                 awaiting_media_count += 1
-            elif res.get("status") == "failed":
+            elif res.get("status") in ("failed", "rights_rejected"):
                 failed_count += 1
+
+        # Phase 2: Cross-Source Global Ranking & Allocation (for multi-item batches)
+        if is_multi_source and auto_render_top:
+            from app.core.config import settings
+            from app.modules.distribution.service import DistributionService
+            from app.modules.production.quality_gate import QualityControlService
+            from app.modules.production.service import ProductionService
+            from app.modules.selection.service import SelectionService
+
+            # Collect sources that successfully analyzed and have candidates
+            valid_source_ids = [
+                it.source_id
+                for it in batch.items
+                if it.source_id and it.status in ("candidates_ready", "completed", "media_ready")
+            ]
+
+            if valid_source_ids:
+                logger.info(
+                    f"[Batch {batch_id}] Executing cross-source global candidate ranking across {len(valid_source_ids)} sources..."
+                )
+                approved_candidates = await SelectionService.rank_candidates_across_sources(
+                    db,
+                    source_ids=valid_source_ids,
+                    max_total_candidates=settings.TARGET_SHORTS_PER_DAY,  # up to 4
+                    min_score_threshold=40.0,
+                )
+
+                successful_renders: List[RenderJob] = []
+                for cand in approved_candidates:
+                    logger.info(
+                        f"[Batch {batch_id}] Rendering top globally-ranked Candidate #{cand.id} (Source #{cand.source_id}, Score: {cand.overall_score})"
+                    )
+                    try:
+                        job = await ProductionService.execute_render(db, candidate_id=cand.id)
+                        if job.status == "completed" and job.output_file_path:
+                            q_report = QualityControlService.inspect_media_file(job.output_file_path)
+                            if q_report.is_valid:
+                                successful_renders.append(job)
+                                cand.status = "produced"
+                            else:
+                                cand.status = "rejected"
+                                cand.rejection_reason = "; ".join(q_report.rejection_reasons)
+                        else:
+                            cand.status = "rejected"
+                            cand.rejection_reason = job.error_message or "Render failed"
+                        await db.commit()
+                    except Exception as ren_err:
+                        logger.error(f"Render failed for candidate #{cand.id}: {ren_err}")
+
+                # Phase 3: Allocate to daily slots (09:00, 13:00, 17:00, 21:00 Asia/Kolkata)
+                if successful_renders:
+                    try:
+                        schedules = await DistributionService.allocate_daily_slots_for_renders(
+                            db, successful_renders
+                        )
+                        logger.info(
+                            f"[Batch {batch_id}] Successfully scheduled {len(schedules)} Shorts across daily slots."
+                        )
+                    except Exception as alloc_err:
+                        logger.error(f"[Batch {batch_id}] Slot allocation error: {alloc_err}")
+
+                # Update batch items to completed if their source was part of the successful pipeline
+                for it in batch.items:
+                    if it.source_id in valid_source_ids and it.status == "candidates_ready":
+                        it.status = "completed"
+                await db.commit()
 
         # Re-evaluate batch overall status
         if completed_count == len(batch.items):

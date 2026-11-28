@@ -131,8 +131,8 @@ class HeuristicAIProvider(AIProviderInterface):
                 )
             return scenes
 
-        # Strategy B: Single continuous take / uncut footage (< 60s without cuts)
-        if duration <= 60.0:
+        # Strategy B: Single continuous take / uncut footage (<= 30s without cuts)
+        if duration <= 30.0:
             scenes = [
                 {
                     "start_time": 0.0,
@@ -148,15 +148,15 @@ class HeuristicAIProvider(AIProviderInterface):
             ]
             return scenes
 
-        # Strategy C: Long-form duration-partitioning fallback (aim for 45s candidate windows)
-        segment_duration = 45.0
-        num_segments = max(2, min(8, int(duration // segment_duration)))
+        # Strategy C: Long-form duration-partitioning fallback (target 22-30s Shorts window, nominal 26s)
+        segment_duration = 26.0
+        num_segments = max(2, min(12, int(duration // segment_duration)))
 
         scenes: List[Dict[str, Any]] = []
         for i in range(num_segments):
-            start = round(i * segment_duration + (5.0 if i > 0 else 2.0), 1)
-            end = round(min(duration - 2.0, start + segment_duration), 1)
-            if end <= start + 10.0:
+            start = round(i * segment_duration + (2.0 if i > 0 else 0.5), 1)
+            end = round(min(duration - 0.5, start + segment_duration), 1)
+            if end - start < 15.0:
                 break
 
             intensity = round(min(1.0, 0.4 + (0.15 * (i % 4))), 2)
@@ -168,7 +168,7 @@ class HeuristicAIProvider(AIProviderInterface):
                     "start_time": start,
                     "end_time": end,
                     "scene_label": f"Gameplay Segment #{i + 1} [{_format_ts(start)} - {_format_ts(end)}]",
-                    "description": f"Duration-partitioned candidate window from '{source.title}' at {start:.1f}s - {end:.1f}s.",
+                    "description": f"Target 22-30s candidate window from '{source.title}' at {start:.1f}s - {end:.1f}s (Duration: {end - start:.1f}s).",
                     "speech_transcript": None,  # Transparent: speech transcription not active
                     "action_intensity": intensity,
                     "excitement_score": excitement,
@@ -216,7 +216,7 @@ class GeminiAIProvider(AIProviderInterface):
         cuts_context = f" Visual cut transitions detected at timestamps: {scene_cuts}." if scene_cuts else ""
         prompt = (
             f"Analyze this GTA 6 gameplay video titled '{source.title}' (duration: {source.duration_seconds}s).{cuts_context} "
-            "Identify distinct, high-energy, interesting gameplay moments suitable for vertical Shorts. "
+            "Identify distinct, high-energy, interesting gameplay moments suitable for vertical Shorts of 22 to 30 seconds duration. "
             "Return a JSON object with a 'scenes' list containing objects with: "
             "start_time (float), end_time (float), scene_label (string), description (string), "
             "speech_transcript (string or null), action_intensity (0.0 to 1.0), excitement_score (0.0 to 1.0), tags (list of strings)."

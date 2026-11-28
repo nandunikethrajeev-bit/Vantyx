@@ -106,6 +106,17 @@ export const DistributionView: React.FC = () => {
   };
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('connected') === 'true') {
+      setSuccessMessage('Astro Rebel YouTube channel connected successfully!');
+      window.history.replaceState({}, document.title, window.location.pathname);
+    } else if (params.get('error')) {
+      setError(`OAuth authorization failed: ${decodeURIComponent(params.get('error') || '')}`);
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  }, []);
+
+  useEffect(() => {
     loadData();
   }, [targetDate]);
 
@@ -281,10 +292,15 @@ export const DistributionView: React.FC = () => {
                 <h2 className="text-lg font-medium text-vantyx-textPrimary">
                   Target Channel: <span className="font-semibold text-white">Astro Rebel</span>
                 </h2>
-                {account?.is_active ? (
+                {Boolean(account?.is_active) && (account?.channel_title?.toLowerCase().includes('astro rebel') || account?.channel_id === 'UCNnzSZVbCPwVtluQZNfiiWg' || account?.channel_handle?.toLowerCase() === '@astro_rebel-e3e') ? (
                   <span className="flex items-center gap-1 rounded bg-emerald-950/50 px-2 py-0.5 text-xs font-medium text-emerald-400 border border-emerald-500/30">
                     <ShieldCheck className="h-3.5 w-3.5" />
                     Authorized
+                  </span>
+                ) : Boolean(account?.is_active) ? (
+                  <span className="flex items-center gap-1 rounded bg-amber-950/50 px-2 py-0.5 text-xs font-medium text-amber-400 border border-amber-500/30">
+                    <AlertCircle className="h-3.5 w-3.5" />
+                    Channel Mismatch
                   </span>
                 ) : (
                   <span className="flex items-center gap-1 rounded bg-amber-950/50 px-2 py-0.5 text-xs font-medium text-amber-400 border border-amber-500/30">
@@ -294,8 +310,10 @@ export const DistributionView: React.FC = () => {
                 )}
               </div>
               <p className="mt-1 text-xs text-vantyx-textSecondary">
-                {account?.is_active
-                  ? `Connected ID: ${account.channel_id} • Scope: youtube.upload • Tokens safely stored & encrypted.`
+                {Boolean(account?.is_active) && (account?.channel_title?.toLowerCase().includes('astro rebel') || account?.channel_id === 'UCNnzSZVbCPwVtluQZNfiiWg' || account?.channel_handle?.toLowerCase() === '@astro_rebel-e3e')
+                  ? `Connected ID: ${account.channel_id} • Handle: ${account.channel_handle || '@Astro_Rebel-e3e'} • Scope: youtube.upload • Tokens safely stored & encrypted.`
+                  : Boolean(account?.is_active)
+                  ? `Connected to personal account: ${account?.channel_title} (${account?.channel_handle || account?.channel_id}). To publish to Astro Rebel, please click 'Authorize Astro Rebel' below.`
                   : oauthInfo?.configured
                   ? 'Google OAuth credentials configured. Authorize Astro Rebel to enable live autonomous scheduling.'
                   : 'Running in safe verified Mock Publishing mode. Live uploads require Google Cloud Console OAuth setup.'}
@@ -304,13 +322,38 @@ export const DistributionView: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-3">
-            {account?.is_active ? (
+            {Boolean(account?.is_active) && (account?.channel_title?.toLowerCase().includes('astro rebel') || account?.channel_id === 'UCNnzSZVbCPwVtluQZNfiiWg') ? (
               <button
                 onClick={handleDisconnect}
                 className="rounded border border-red-500/30 bg-red-950/20 px-4 py-2 text-xs font-medium text-red-300 hover:bg-red-900/40 hover:border-red-500/50 transition"
               >
                 Disconnect Channel
               </button>
+            ) : Boolean(account?.is_active) ? (
+              <>
+                {oauthInfo?.auth_url && (
+                  <a
+                    href={oauthInfo.auth_url}
+                    className="flex items-center gap-2 rounded bg-amber-600 px-4 py-2 text-xs font-medium text-white shadow-lg hover:bg-amber-500 transition"
+                  >
+                    <Youtube className="h-4 w-4" />
+                    Authorize Astro Rebel
+                  </a>
+                )}
+                <button
+                  onClick={() => setIsGuideOpen(true)}
+                  className="rounded border border-amber-500/40 bg-amber-950/20 px-3 py-2 text-xs font-medium text-amber-300 hover:bg-amber-900/30 transition"
+                >
+                  <Info className="h-3.5 w-3.5 inline mr-1" />
+                  Guide
+                </button>
+                <button
+                  onClick={handleDisconnect}
+                  className="rounded border border-red-500/30 bg-red-950/20 px-3 py-2 text-xs font-medium text-red-300 hover:bg-red-900/40 hover:border-red-500/50 transition"
+                >
+                  Disconnect
+                </button>
+              </>
             ) : oauthInfo?.auth_url ? (
               <a
                 href={oauthInfo.auth_url}
@@ -762,6 +805,27 @@ MOCK_YOUTUBE_PUBLISHING=False`}
 
               <div className="rounded border border-vantyx-accent/30 bg-vantyx-accent/10 p-3 text-[11px] text-vantyx-accent">
                 <strong>Safe Testing Mode:</strong> When OAuth credentials are not provided or <span className="font-mono">MOCK_YOUTUBE_PUBLISHING=True</span>, VANTYX automatically simulates uploads safely without making unauthenticated external calls.
+              </div>
+
+              <div className="rounded border border-amber-500/30 bg-amber-950/20 p-3 text-[11px] text-amber-200 space-y-1.5">
+                <strong className="text-amber-100 flex items-center gap-1.5">
+                  <AlertCircle className="h-3.5 w-3.5 text-amber-400" />
+                  YouTube Brand Account Authorization Notice:
+                </strong>
+                <p>
+                  If your target publishing channel is a <strong>Brand Account</strong> (such as Astro Rebel) rather than your personal Google profile:
+                </p>
+                <ul className="list-disc pl-4 space-y-1 text-slate-300">
+                  <li>
+                    <strong>Brand Account Permissions:</strong> Google OAuth only displays Brand Accounts where your Google Account is an <strong>Owner</strong> or <strong>Primary Owner</strong> at <span className="font-mono text-amber-300">myaccount.google.com/brandaccounts</span>. Channels managed via <em>YouTube Studio &gt; Settings &gt; Permissions</em> do not support Data API access.
+                  </li>
+                  <li>
+                    <strong>Test Users List:</strong> If Astro Rebel was created on a separate Google email, that email must be added to <strong>Test Users</strong> in Google Cloud Console.
+                  </li>
+                  <li>
+                    <strong>Force Channel Selector:</strong> When the Google login screen opens, click <em>&quot;Use another account&quot;</em> or use an <strong>Incognito window</strong> so Google presents the Brand Account channel picker.
+                  </li>
+                </ul>
               </div>
             </div>
 

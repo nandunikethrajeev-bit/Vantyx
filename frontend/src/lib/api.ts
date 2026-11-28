@@ -441,18 +441,19 @@ export async function fetchOAuthUrl(): Promise<OAuthUrlResponse> {
 }
 
 export async function fetchChannelStatus(): Promise<YouTubeAccount | null> {
-  return await request<YouTubeAccount | null>('/api/v1/distribution/channel');
+  const res = await request<{ authorized: boolean; channel: YouTubeAccount | null; message: string }>('/api/v1/distribution/oauth/status');
+  return res.channel;
 }
 
 export async function disconnectChannel(): Promise<{ message: string }> {
-  return await request<{ message: string }>('/api/v1/distribution/disconnect', {
+  return await request<{ message: string }>('/api/v1/distribution/oauth/disconnect', {
     method: 'POST',
   });
 }
 
 export async function fetchDailySlots(targetDate?: string): Promise<DailySlotsResponse> {
-  let url = '/api/v1/distribution/slots';
-  if (targetDate) url += `?target_date=${targetDate}`;
+  let url = '/api/v1/distribution/schedule/slots';
+  if (targetDate) url += `?date=${targetDate}`;
   return await request<DailySlotsResponse>(url);
 }
 
@@ -471,7 +472,7 @@ export async function createSchedule(data: {
 }
 
 export async function fetchSchedules(status?: string, limit = 50): Promise<PublishSchedule[]> {
-  let url = `/api/v1/distribution/schedules?limit=${limit}`;
+  let url = `/api/v1/distribution/schedule?limit=${limit}`;
   if (status) url += `&status=${status}`;
   return await request<PublishSchedule[]>(url);
 }
@@ -564,6 +565,18 @@ export async function triggerWorkflowRecovery(): Promise<{ recovered_count: numb
   return await request<{ recovered_count: number; message: string }>('/api/v1/orchestration/recover', {
     method: 'POST',
   });
+}
+
+export async function fetchSchedulerStatus(): Promise<any> {
+  return await request<any>('/api/v1/orchestration/scheduler/status');
+}
+
+export async function startAutonomousScheduler(): Promise<any> {
+  return await request<any>('/api/v1/orchestration/scheduler/start', { method: 'POST' });
+}
+
+export async function stopAutonomousScheduler(): Promise<any> {
+  return await request<any>('/api/v1/orchestration/scheduler/stop', { method: 'POST' });
 }
 
 // ---------------- Audience Analytics & Performance Feedback API ----------------
