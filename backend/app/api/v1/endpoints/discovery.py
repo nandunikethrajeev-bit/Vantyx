@@ -416,8 +416,11 @@ async def batch_ingest_sources(
     try:
         batch = await DiscoveryService.ingest_batch(db, data)
         if auto_process:
-            from app.modules.orchestration.pipeline_engine import AutonomousPipelineService
-            await AutonomousPipelineService.process_batch(db, batch.batch_id, auto_render_top=True)
+            from app.core.github_dispatch import dispatch_render_workflow
+            dispatched = await dispatch_render_workflow(batch.batch_id)
+            if not dispatched:
+                from app.modules.orchestration.pipeline_engine import AutonomousPipelineService
+                await AutonomousPipelineService.process_batch(db, batch.batch_id, auto_render_top=True)
 
         full_batch = await DiscoveryService.get_batch(db, batch.batch_id)
         return _format_batch_response(full_batch or batch)
@@ -437,8 +440,13 @@ async def process_intake_batch(
     batch = await DiscoveryService.get_batch(db, batch_id)
     if not batch:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Batch '{batch_id}' not found.")
-    from app.modules.orchestration.pipeline_engine import AutonomousPipelineService
-    await AutonomousPipelineService.process_batch(db, batch_id, auto_render_top=True)
+    
+    from app.core.github_dispatch import dispatch_render_workflow
+    dispatched = await dispatch_render_workflow(batch_id)
+    if not dispatched:
+        from app.modules.orchestration.pipeline_engine import AutonomousPipelineService
+        await AutonomousPipelineService.process_batch(db, batch_id, auto_render_top=True)
+
     full_batch = await DiscoveryService.get_batch(db, batch_id)
     return _format_batch_response(full_batch or batch)
 

@@ -524,6 +524,107 @@ class LocalStagedMediaResolver(AuthorizedMediaResolverInterface):
         )
 
 
+class AuthorizedStreamAcquisitionResolver(AuthorizedMediaResolverInterface):
+    """On-demand stream acquisition resolver backed by YtDlpAcquisitionService.
+    
+    Verifies that the source video has registered rights ('own_gameplay' or 'authorized'
+    with commercial_use_allowed=True) and acquires the high-definition media stream
+    on headless/cloud runners without requiring local creator vault files.
+    """
+
+    async def resolve_media(self, db: AsyncSession, source: VideoSource) -> MediaResolutionResult:
+        # Check if local video path already exists and is intact
+        if source.local_video_path and os.path.exists(source.local_video_path):
+            is_valid, err_msg, dur, size = verify_media_file_integrity(Path(source.local_video_path))
+            if is_valid:
+                return MediaResolutionResult(
+                    resolved=True,
+                    local_path=source.local_video_path,
+                    provider="stream_acquisition",
+                    provider_display_name="On-Demand Stream Acquisition",
+                    resolution_method="cached_stream",
+                    file_size_bytes=size,
+                    duration_seconds=dur,
+                    status="media_ready",
+                    message=f"Reused previously acquired verified stream ({round(size / (1024*1024), 2)} MB).",
+                )
+
+        # Check rights record
+        from sqlalchemy import select
+        from app.db.models.rights import RightsRecord
+        rights_res = await db.execute(select(RightsRecord).where(RightsRecord.source_id == source.id))
+        rights = rights_res.scalars().first()
+
+        from app.modules.media_resolution.yt_dlp_acquisition import YtDlpAcquisitionService
+        is_auth, auth_reason = YtDlpAcquisitionService.is_source_authorized(rights)
+        if not is_auth:
+            return MediaResolutionResult(
+                resolved=False,
+                local_path=None,
+                provider="stream_acquisition",
+                provider_display_name="On-Demand Stream Acquisition",
+                resolution_method="unauthorized",
+                status="blocked",
+                message=f"Stream acquisition blocked: {auth_reason}",
+                blocker_detail=auth_reason,
+            )
+
+        # Attempt high-definition stream acquisition
+        try:
+            acquired_path = await YtDlpAcquisitionService.acquire_source_media(
+                db=db,
+                source=source,
+                force_range_download=False,
+            )
+            if acquired_path and os.path.exists(acquired_path):
+                is_valid, err_msg, dur, size = verify_media_file_integrity(Path(acquired_path))
+                if is_valid:
+                    return MediaResolutionResult(
+                        resolved=True,
+                        local_path=acquired_path,
+                        provider="stream_acquisition",
+                        provider_display_name="On-Demand Stream Acquisition",
+                        resolution_method="yt_dlp_hd",
+                        file_size_bytes=size,
+                        duration_seconds=dur,
+                        status="media_ready",
+                        message=f"Successfully acquired and verified HD stream ({round(size / (1024*1024), 2)} MB).",
+                    )
+                else:
+                    return MediaResolutionResult(
+                        resolved=False,
+                        local_path=None,
+                        provider="stream_acquisition",
+                        provider_display_name="On-Demand Stream Acquisition",
+                        resolution_method="corrupted",
+                        status="corrupted",
+                        message=f"Acquired stream failed integrity verification: {err_msg}",
+                        blocker_detail=err_msg,
+                    )
+        except Exception as exc:
+            logger.debug(f"[StreamAcquisitionResolver] Acquisition attempt for source #{source.id} skipped/failed: {exc}")
+            return MediaResolutionResult(
+                resolved=False,
+                local_path=None,
+                provider="stream_acquisition",
+                provider_display_name="On-Demand Stream Acquisition",
+                resolution_method="acquisition_failed",
+                status="awaiting_authorized_media",
+                message=f"On-demand acquisition failed: {exc}",
+                blocker_detail=str(exc),
+            )
+
+        return MediaResolutionResult(
+            resolved=False,
+            local_path=None,
+            provider="stream_acquisition",
+            provider_display_name="On-Demand Stream Acquisition",
+            resolution_method="unresolvable",
+            status="awaiting_authorized_media",
+            message="No stream could be acquired for this source.",
+        )
+
+
 class OfficialPlatformApiResolver(AuthorizedMediaResolverInterface):
     """Truthful provider adapter documenting YouTube Data API v3 and OAuth scope."""
 
@@ -556,6 +657,7 @@ class CompositeAuthorizedMediaResolver(AuthorizedMediaResolverInterface):
         self.asset_mapping_resolver = CreatorAssetMappingResolver()
         self.cloud_resolver = AuthorizedCloudStorageResolver()
         self.local_staged_resolver = LocalStagedMediaResolver()
+        self.stream_acquisition_resolver = AuthorizedStreamAcquisitionResolver()
         self.platform_api_resolver = OfficialPlatformApiResolver()
 
     async def resolve_media(self, db: AsyncSession, source: VideoSource) -> MediaResolutionResult:
@@ -584,7 +686,14 @@ class CompositeAuthorizedMediaResolver(AuthorizedMediaResolverInterface):
         if res_local.status in ("corrupted",):
             return res_local
 
-        # 5. Fallback to truthful platform API explanation
+        # 5. Check Authorized On-Demand Stream Acquisition (yt-dlp for verified sources)
+        res_stream = await self.stream_acquisition_resolver.resolve_media(db, source)
+        if res_stream.resolved:
+            return res_stream
+        if res_stream.status in ("corrupted", "blocked"):
+            return res_stream
+
+        # 6. Fallback to truthful platform API explanation
         res_api = await self.platform_api_resolver.resolve_media(db, source)
         return res_api
 

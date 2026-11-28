@@ -140,6 +140,29 @@ async def init_db() -> None:
                     await conn.execute(text(f"ALTER TABLE creators ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
         except Exception as exc:
             logger.debug(f"creator OAuth columns migration note: {exc}")
+        # Resilient schema patch for render_jobs storage columns
+        render_storage_cols_sqlite = [
+            ("storage_key", "VARCHAR(512)"),
+            ("storage_url", "VARCHAR(1024)"),
+            ("thumbnail_storage_key", "VARCHAR(512)"),
+        ]
+        render_storage_cols_pg = [
+            ("storage_key", "VARCHAR(512)"),
+            ("storage_url", "VARCHAR(1024)"),
+            ("thumbnail_storage_key", "VARCHAR(512)"),
+        ]
+        try:
+            if "sqlite" in settings.async_database_url:
+                res = await conn.execute(text("PRAGMA table_info(render_jobs)"))
+                existing = [r[1] for r in res.fetchall()]
+                for col_name, col_def in render_storage_cols_sqlite:
+                    if col_name not in existing:
+                        await conn.execute(text(f"ALTER TABLE render_jobs ADD COLUMN {col_name} {col_def}"))
+            else:
+                for col_name, col_def in render_storage_cols_pg:
+                    await conn.execute(text(f"ALTER TABLE render_jobs ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
+        except Exception as exc:
+            logger.debug(f"render_jobs storage columns migration note: {exc}")
     logger.info("Database schema verified and active")
 
 

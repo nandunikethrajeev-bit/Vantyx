@@ -857,9 +857,28 @@ class DistributionService:
             raise ValueError(f"Schedule #{schedule_id} is already in state '{schedule.status}'.")
 
         render_job = await db.get(RenderJob, schedule.render_job_id)
-        if not render_job or not render_job.output_file_path or not os.path.exists(render_job.output_file_path):
+        if not render_job:
             schedule.status = "failed"
-            schedule.error_message = "Video file missing on disk at publish time."
+            schedule.error_message = "Associated render job not found."
+            await db.commit()
+            raise FileNotFoundError(schedule.error_message)
+
+        # Ensure local media file is available (retrieve from persistent R2/S3 storage if absent)
+        local_mp4 = render_job.output_file_path
+        if not local_mp4 or not os.path.exists(local_mp4):
+            try:
+                from app.modules.storage.persistent_storage import PersistentStorageService
+                retrieved_path = await PersistentStorageService.ensure_local_media_available(render_job)
+                if retrieved_path and os.path.exists(retrieved_path):
+                    local_mp4 = retrieved_path
+                    render_job.output_file_path = retrieved_path
+                    await db.commit()
+            except Exception as dl_err:
+                logger.warning(f"[Distribution] Could not retrieve media from persistent storage: {dl_err}")
+
+        if not local_mp4 or not os.path.exists(local_mp4):
+            schedule.status = "failed"
+            schedule.error_message = "Video file missing on disk and persistent storage at publish time."
             await db.commit()
             raise FileNotFoundError(schedule.error_message)
 

@@ -1,11 +1,12 @@
 """VANTYX Distribution & YouTube Publishing Endpoints."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 import urllib.parse
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.config import settings
 from app.core.logging import logger
 from app.db.session import get_db
 from app.modules.distribution.service import (
@@ -56,7 +57,7 @@ async def oauth_callback_browser(
     Upon successful consent, Google redirects the browser to this endpoint via HTTP GET with ?code=...&state=...
     Exchanges code for encrypted credentials and redirects back to the Distribution dashboard.
     """
-    frontend_url = "http://localhost:5173/distribution"
+    frontend_url = f"{settings.FRONTEND_URL.rstrip('/')}/distribution"
 
     # 1. Handle error response returned by Google (e.g. access_denied)
     if error:
@@ -388,3 +389,66 @@ async def publish_video(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Upload failed: {exc}")
+
+
+@router.post(
+    "/publish-due",
+    summary="Execute due publishing slots triggered by external cron-job.org heartbeat",
+)
+async def publish_due_schedules(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Executes publishing uploads that are currently due according to IST time slots.
+    
+    Protected by X-Cron-Secret header when settings.CRON_SECRET is configured.
+    Enables zero-cost external cron services (e.g. cron-job.org) to drive precise
+    slot publication at 09:00, 13:00, 17:00, and 21:00 IST without local machine dependence.
+    """
+    if settings.CRON_SECRET:
+        provided_secret = request.headers.get("X-Cron-Secret") or request.query_params.get("secret")
+        if not provided_secret or provided_secret != settings.CRON_SECRET:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or missing X-Cron-Secret header",
+            )
+
+    now_utc = datetime.now(timezone.utc)
+    from sqlalchemy import select
+    from app.db.models.distribution import PublishSchedule
+
+    stmt = select(PublishSchedule).where(
+        PublishSchedule.status == "scheduled",
+        PublishSchedule.scheduled_time <= now_utc,
+    ).order_by(PublishSchedule.scheduled_time.asc())
+
+    due_schedules = list((await db.execute(stmt)).scalars().all())
+    results = []
+
+    for schedule in due_schedules:
+        try:
+            updated = await DistributionService.execute_publishing_upload(db=db, schedule_id=schedule.id)
+            results.append({
+                "schedule_id": schedule.id,
+                "slot_name": schedule.slot_name,
+                "title": schedule.title,
+                "status": updated.status,
+                "youtube_video_id": updated.youtube_video_id,
+                "publish_url": updated.publish_url,
+                "is_mock": updated.is_mock,
+            })
+        except Exception as exc:
+            logger.error(f"[Publish-Due] Failed to publish schedule #{schedule.id}: {exc}")
+            results.append({
+                "schedule_id": schedule.id,
+                "slot_name": schedule.slot_name,
+                "status": "failed",
+                "error": str(exc),
+            })
+
+    return {
+        "executed_at": now_utc.isoformat(),
+        "total_due": len(due_schedules),
+        "results": results,
+    }
+

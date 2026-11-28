@@ -217,6 +217,21 @@ class ProductionService(ProductionServiceInterface):
             if thumb_path.exists() and thumb_path.stat().st_size > 0:
                 job.thumbnail_path = str(thumb_path)
 
+            # 10. Upload Artifacts to Persistent Storage (R2 / S3) if configured
+            try:
+                from app.modules.storage.persistent_storage import PersistentStorageService
+                s_key, s_url, thumb_key = await PersistentStorageService.upload_render_artifacts(
+                    render_job=job,
+                    mp4_path=str(output_path),
+                    thumb_path=str(thumb_path) if thumb_path.exists() else None,
+                )
+                if s_key:
+                    job.storage_key = s_key
+                    job.storage_url = s_url
+                    job.thumbnail_storage_key = thumb_key
+            except Exception as storage_exc:
+                logger.warning(f"[Production] Persistent storage upload note: {storage_exc}")
+
             candidate.status = "produced"
             await db.commit()
             await db.refresh(job)

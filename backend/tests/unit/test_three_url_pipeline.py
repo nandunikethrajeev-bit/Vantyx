@@ -142,6 +142,19 @@ async def test_cross_source_duplicate_detection(async_db_session):
     assert len(approved) == 1
 
 
+def _get_test_mp4() -> str:
+    candidates = [
+        os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../data/exports/vantyx_short_5_1795328770.mp4")),
+        os.path.abspath(os.path.join(os.path.dirname(__file__), "../../data/exports/vantyx_short_5_1795328770.mp4")),
+        os.path.abspath("data/exports/vantyx_short_5_1795328770.mp4"),
+        os.path.abspath("../data/exports/vantyx_short_5_1795328770.mp4"),
+    ]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return candidates[0]
+
+
 @pytest.mark.asyncio
 async def test_daily_slot_allocation_four_slots(async_db_session):
     """Test allocating 4 renders to 09:00, 13:00, 17:00, 21:00 IST slots for tomorrow."""
@@ -157,7 +170,7 @@ async def test_daily_slot_allocation_four_slots(async_db_session):
     async_db_session.add(job)
     await async_db_session.commit()
 
-    real_mp4 = os.path.abspath("../data/exports/vantyx_short_5_1795328770.mp4")
+    real_mp4 = _get_test_mp4()
 
     renders = []
     for i in range(4):
@@ -228,7 +241,7 @@ async def test_slot_rollover_when_today_is_full(async_db_session):
     test_date = (datetime.now(tz) + timedelta(days=2)).date()
 
     # Create 4 initial renders occupying all 4 slots for test_date
-    real_mp4 = os.path.abspath("../data/exports/vantyx_short_5_1795328770.mp4")
+    real_mp4 = _get_test_mp4()
     batch1_renders = []
     for i in range(4):
         c = CandidateClip(source_id=source.id, start_time=float(i * 26), end_time=float((i + 1) * 26), duration_seconds=26.0, title_suggestion=f"B1 Clip {i}", overall_score=80.0, status="approved")
@@ -284,7 +297,7 @@ async def test_idempotent_slot_allocation(async_db_session):
     async_db_session.add(rights)
     await async_db_session.commit()
 
-    real_mp4 = os.path.abspath("../data/exports/vantyx_short_5_1795328770.mp4")
+    real_mp4 = _get_test_mp4()
     c = CandidateClip(source_id=source.id, start_time=0.0, end_time=26.0, duration_seconds=26.0, title_suggestion="Idem Clip", overall_score=85.0, status="approved")
     async_db_session.add(c)
     await async_db_session.flush()

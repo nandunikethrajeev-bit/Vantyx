@@ -60,6 +60,54 @@ class Settings(BaseSettings):
         description="Allowed CORS origins list or comma-separated string",
     )
 
+    # Frontend & Cloud Deployment Settings
+    FRONTEND_URL: str = Field(
+        default="http://localhost:5173",
+        description="Public URL for frontend client (e.g. https://vantyx.pages.dev)",
+    )
+    CRON_SECRET: str = Field(
+        default="",
+        description="Shared secret for external cron-job.org execution webhooks",
+    )
+    GITHUB_REPOSITORY: str = Field(
+        default="",
+        description="GitHub repository in owner/repo format for workflow dispatches",
+    )
+    GITHUB_WORKFLOW_PAT: str = Field(
+        default="",
+        description="GitHub Personal Access Token with repo/actions write permissions",
+    )
+
+    # Persistent Storage Settings (Cloudflare R2 / S3-compatible / Local fallback)
+    STORAGE_PROVIDER: str = Field(
+        default="local",
+        description="Persistent storage provider: 'r2' | 's3' | 'local'",
+    )
+    R2_ACCOUNT_ID: str = Field(
+        default="",
+        description="Cloudflare Account ID for R2 storage (e.g. 32-char hex string)",
+    )
+    R2_ACCESS_KEY_ID: str = Field(
+        default="",
+        description="Cloudflare R2 or S3 Access Key ID",
+    )
+    R2_SECRET_ACCESS_KEY: str = Field(
+        default="",
+        description="Cloudflare R2 or S3 Secret Access Key",
+    )
+    R2_BUCKET_NAME: str = Field(
+        default="vantyx-renders",
+        description="Persistent storage bucket name",
+    )
+    R2_PUBLIC_URL: str = Field(
+        default="",
+        description="Public CDN or custom domain URL for bucket (optional)",
+    )
+    R2_ENDPOINT_URL: str = Field(
+        default="",
+        description="Custom S3/R2 endpoint URL override (optional, defaults to Cloudflare R2 format)",
+    )
+
     # Storage & Data Paths
     DATA_DIR: str = Field(default="./data", description="Base data directory for media and database")
     MEDIA_DIR: str = Field(default="./data/media", description="Directory for video rendering and clip cache")
