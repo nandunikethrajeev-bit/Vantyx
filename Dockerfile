@@ -27,16 +27,15 @@ COPY backend/requirements.txt /app/backend/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r /app/backend/requirements.txt
 
-# Copy the backend source code and essential project files
+# Copy only tracked backend application source code and storage mappings
 COPY backend /app/backend
-COPY data /app/data
 COPY storage /app/storage
+
+# Create runtime directories for data, temporary media processing and exports
+RUN mkdir -p /app/backend/data/media /app/backend/data/exports /app/data/media /app/data/exports
 
 # Switch working directory to backend so relative imports and app module resolve cleanly
 WORKDIR /app/backend
-
-# Create runtime directories for media processing and exports if not present
-RUN mkdir -p /app/backend/data/media /app/backend/data/exports /app/data/media /app/data/exports
 
 # Expose default port
 EXPOSE 8000
