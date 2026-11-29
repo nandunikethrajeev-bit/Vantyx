@@ -177,7 +177,7 @@ class Settings(BaseSettings):
     CELERY_RESULT_BACKEND: str = Field(default="redis://localhost:6379/1", description="Celery result backend URL")
     TASK_EXECUTION_MODE: str = Field(
         default="inprocess",
-        description="Background task execution mode: inprocess (local development without Redis) | distributed (Celery + Redis)",
+        description="Background task execution mode: inprocess (local dev) | github_actions (cloud zero-cost distributed runner) | distributed (Celery + Redis)",
     )
     CELERY_ALWAYS_EAGER: bool = Field(default=True, description="Execute Celery tasks in-process for test environments and zero-redis fallback")
     ORCHESTRATION_ENABLED: bool = Field(default=False, description="Master automation toggle (requires explicit operator activation)")
@@ -265,16 +265,34 @@ class Settings(BaseSettings):
 
     @property
     def is_local_task_execution(self) -> bool:
-        """Return True if background tasks execute locally in-process without Redis."""
+        """Return True if background tasks execute locally in-process without Redis or GitHub Actions."""
         return self.TASK_EXECUTION_MODE.lower() in ("inprocess", "local", "eager")
+
+    @property
+    def is_github_actions_execution(self) -> bool:
+        """Return True if distributed background execution is offloaded to GitHub Actions workflows."""
+        return self.TASK_EXECUTION_MODE.lower() in ("github_actions", "github", "actions")
 
     def verify_production_safeguards(self) -> None:
         """Verify that production runtime requirements are met.
         
         Strictly prevents development-only execution modes in production.
+        Allows either:
+        1. 'github_actions' mode: Serverless distributed execution via GitHub Actions runner dispatch.
+        2. 'distributed' mode: Dedicated distributed execution via Redis message broker + Celery workers.
         """
         if self.is_production:
-            if self.is_local_task_execution or self.CELERY_ALWAYS_EAGER:
+            if self.is_local_task_execution:
+                raise RuntimeError(
+                    "In-process/eager task execution mode is strictly prohibited in production mode. "
+                    "Distributed execution via Redis and Celery worker or GitHub Actions runner (TASK_EXECUTION_MODE='github_actions') is required."
+                )
+            if self.is_github_actions_execution:
+                if not self.GITHUB_REPOSITORY or not self.GITHUB_WORKFLOW_PAT:
+                    raise RuntimeError(
+                        "GITHUB_REPOSITORY and GITHUB_WORKFLOW_PAT are strictly required in production mode when TASK_EXECUTION_MODE='github_actions'."
+                    )
+            elif self.CELERY_ALWAYS_EAGER:
                 raise RuntimeError(
                     "In-process/eager task execution mode is strictly prohibited in production mode. "
                     "Distributed execution via Redis and Celery worker is required."

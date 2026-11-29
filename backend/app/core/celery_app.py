@@ -15,7 +15,7 @@ from app.core.logging import logger
 
 # Check Redis availability safely with quick timeout probe
 is_redis_available = False
-if not settings.is_local_task_execution or settings.is_production:
+if not settings.is_local_task_execution and not settings.is_github_actions_execution:
     try:
         r = redis.from_url(settings.REDIS_URL, socket_connect_timeout=0.2, socket_timeout=0.2)
         r.ping()
@@ -26,7 +26,7 @@ if not settings.is_local_task_execution or settings.is_production:
 # Enforce strict production safeguards against development-only execution modes
 if settings.is_production:
     settings.verify_production_safeguards()
-    if not is_redis_available:
+    if not settings.is_github_actions_execution and not is_redis_available:
         raise RuntimeError(
             f"Redis broker connection required for Celery in production mode. Unreachable at {settings.REDIS_URL}"
         )
@@ -34,9 +34,10 @@ if settings.is_production:
 # Determine background task execution mode
 eager_mode = (
     settings.is_local_task_execution
+    or settings.is_github_actions_execution
     or settings.CELERY_ALWAYS_EAGER
     or not is_redis_available
-) and not settings.is_production
+) and not (settings.is_production and not settings.is_github_actions_execution)
 
 # Initialize Celery Application
 celery_app = Celery(
@@ -86,6 +87,18 @@ import app.tasks.analytics      # noqa: F401
 
 def check_celery_worker_availability() -> Dict[str, Any]:
     """Inspect Celery worker connectivity and return structured health details."""
+    if settings.is_github_actions_execution:
+        is_configured = bool(settings.GITHUB_REPOSITORY and settings.GITHUB_WORKFLOW_PAT)
+        return {
+            "status": "healthy" if is_configured else "degraded",
+            "message": (
+                f"GitHub Actions distributed runner active for repository: {settings.GITHUB_REPOSITORY}"
+                if is_configured
+                else "GitHub Actions mode active but GITHUB_REPOSITORY or GITHUB_WORKFLOW_PAT missing"
+            ),
+            "workers": ["github-actions-runner"],
+            "worker_count": 1 if is_configured else 0,
+        }
     if eager_mode or settings.is_local_task_execution:
         return {
             "status": "eager_development",

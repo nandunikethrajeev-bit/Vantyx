@@ -17,9 +17,9 @@ services:
       - key: DB_DIALECT
         value: postgresql
       - key: TASK_EXECUTION_MODE
-        value: inprocess
+        value: github_actions
       - key: CELERY_ALWAYS_EAGER
-        value: true
+        value: "false"
       - key: MOCK_YOUTUBE_PUBLISHING
         value: "true"
       - key: ORCHESTRATION_ENABLED

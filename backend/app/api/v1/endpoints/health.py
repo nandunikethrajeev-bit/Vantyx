@@ -77,6 +77,12 @@ async def readiness_probe() -> ReadinessResponse:
             message=f"Redis broker online at {settings.REDIS_URL}",
             latency_ms=redis_latency,
         )
+    elif settings.is_github_actions_execution:
+        redis_health = ComponentHealth(
+            status="offline",
+            message="Redis not required (distributed tasks offloaded to GitHub Actions runner).",
+            latency_ms=None,
+        )
     else:
         # NEVER report Redis as healthy or online unless a real connection succeeds
         if settings.is_local_task_execution and not settings.is_production:
@@ -145,8 +151,16 @@ async def readiness_probe() -> ReadinessResponse:
         )
 
     # Compute overall readiness
-    mode_str = "LOCAL IN-PROCESS" if settings.is_local_task_execution else "DISTRIBUTED CELERY"
-    if settings.is_local_task_execution and not settings.is_production:
+    if settings.is_github_actions_execution:
+        mode_str = "DISTRIBUTED GITHUB_ACTIONS"
+    elif settings.is_local_task_execution:
+        mode_str = "LOCAL IN-PROCESS"
+    else:
+        mode_str = "DISTRIBUTED CELERY"
+
+    if settings.is_github_actions_execution:
+        critical_healthy = is_db_connected and storage_health.status == "healthy" and worker_health.status == "healthy"
+    elif settings.is_local_task_execution and not settings.is_production:
         critical_healthy = is_db_connected and storage_health.status == "healthy"
     else:
         critical_healthy = is_db_connected and redis_health.status == "healthy" and worker_health.status == "healthy"

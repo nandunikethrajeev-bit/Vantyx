@@ -77,3 +77,32 @@ def test_production_mode_accepts_distributed_execution():
     prod_dist.verify_production_safeguards()
     assert prod_dist.is_production is True
     assert prod_dist.is_local_task_execution is False
+
+
+def test_production_mode_accepts_github_actions_execution():
+    """Verify production accepts github_actions task execution mode with required credentials."""
+    from app.core.config import Settings
+
+    # Missing repository or PAT raises in production
+    prod_gha_missing = Settings(
+        ENVIRONMENT="production",
+        TASK_EXECUTION_MODE="github_actions",
+        CELERY_ALWAYS_EAGER=False,
+        GITHUB_REPOSITORY="",
+        GITHUB_WORKFLOW_PAT="",
+    )
+    with pytest.raises(RuntimeError, match="GITHUB_REPOSITORY and GITHUB_WORKFLOW_PAT are strictly required"):
+        prod_gha_missing.verify_production_safeguards()
+
+    # Valid config passes cleanly
+    prod_gha_valid = Settings(
+        ENVIRONMENT="production",
+        TASK_EXECUTION_MODE="github_actions",
+        CELERY_ALWAYS_EAGER=False,
+        GITHUB_REPOSITORY="owner/repo",
+        GITHUB_WORKFLOW_PAT="ghp_testtoken123",
+    )
+    prod_gha_valid.verify_production_safeguards()
+    assert prod_gha_valid.is_production is True
+    assert prod_gha_valid.is_local_task_execution is False
+    assert prod_gha_valid.is_github_actions_execution is True
