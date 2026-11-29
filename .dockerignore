@@ -1,0 +1,41 @@
+# Git and development directories
+.git
+.github
+.gitignore
+.gitattributes
+
+# Python artifacts
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.Python
+backend/.venv/
+.venv/
+env/
+venv/
+ENV/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Frontend (hosted independently on Cloudflare Pages)
+frontend/
+node_modules/
+
+# Local database and transient exports
+backend/data/*.db
+backend/data/*.sqlite
+backend/data/*.sqlite3
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+
+# Temporary logs and test outputs
+*.log
+.system_generated/
+scratch/
+brain/
