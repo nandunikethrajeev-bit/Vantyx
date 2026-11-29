@@ -418,10 +418,10 @@ async def batch_ingest_sources(
         if auto_process:
             if settings.is_github_actions_execution or settings.is_production:
                 from app.core.github_dispatch import dispatch_render_workflow
-                dispatched = await dispatch_render_workflow(batch.batch_id)
+                dispatched, dispatch_msg = await dispatch_render_workflow(batch.batch_id)
                 if not dispatched:
                     logger.error(
-                        f"[Discovery] Failed to dispatch workflow to GitHub Actions for batch '{batch.batch_id}'. "
+                        f"[Discovery] Failed to dispatch workflow to GitHub Actions for batch '{batch.batch_id}': {dispatch_msg}. "
                         "Preserving batch in database without in-process rendering."
                     )
                     batch.status = "dispatch_failed"
@@ -451,17 +451,17 @@ async def process_intake_batch(
     
     if settings.is_github_actions_execution or settings.is_production:
         from app.core.github_dispatch import dispatch_render_workflow
-        dispatched = await dispatch_render_workflow(batch_id)
+        dispatched, dispatch_msg = await dispatch_render_workflow(batch_id)
         if not dispatched:
             logger.error(
-                f"[Discovery] Failed to dispatch workflow to GitHub Actions for batch '{batch_id}'. "
+                f"[Discovery] Failed to dispatch workflow to GitHub Actions for batch '{batch_id}': {dispatch_msg}. "
                 "Preserving batch in database without in-process rendering."
             )
             batch.status = "dispatch_failed"
             await db.commit()
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Failed to dispatch batch '{batch_id}' to GitHub Actions runner. Ensure GITHUB_REPOSITORY and GITHUB_WORKFLOW_PAT are valid.",
+                detail=f"Failed to dispatch batch '{batch_id}' to GitHub Actions runner: {dispatch_msg}. Ensure GITHUB_REPOSITORY and GITHUB_WORKFLOW_PAT are set in environment variables.",
             )
     else:
         from app.modules.orchestration.pipeline_engine import AutonomousPipelineService

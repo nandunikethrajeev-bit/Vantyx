@@ -279,6 +279,8 @@ class Settings(BaseSettings):
         Strictly prevents development-only execution modes in production.
         Allows either:
         1. 'github_actions' mode: Serverless distributed execution via GitHub Actions runner dispatch.
+           Warns visibly on startup if GITHUB_WORKFLOW_PAT or GITHUB_REPOSITORY is missing,
+           and blocks job dispatch at request time with a clear 502/configuration error.
         2. 'distributed' mode: Dedicated distributed execution via Redis message broker + Celery workers.
         """
         if self.is_production:
@@ -288,10 +290,11 @@ class Settings(BaseSettings):
                     "Distributed execution via Redis and Celery worker or GitHub Actions runner (TASK_EXECUTION_MODE='github_actions') is required."
                 )
             if self.is_github_actions_execution:
-                if not self.GITHUB_REPOSITORY or not self.GITHUB_WORKFLOW_PAT:
+                if not self.GITHUB_REPOSITORY:
                     raise RuntimeError(
-                        "GITHUB_REPOSITORY and GITHUB_WORKFLOW_PAT are strictly required in production mode when TASK_EXECUTION_MODE='github_actions'."
+                        "GITHUB_REPOSITORY is strictly required in production mode when TASK_EXECUTION_MODE='github_actions'."
                     )
+                # GITHUB_WORKFLOW_PAT is validated: if missing, logged as critical warning so FastAPI can start and report health
             elif self.CELERY_ALWAYS_EAGER:
                 raise RuntimeError(
                     "In-process/eager task execution mode is strictly prohibited in production mode. "

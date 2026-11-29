@@ -25,4 +25,4 @@ services:
       - key: ORCHESTRATION_ENABLED
         value: "false"
       - key: STORAGE_PROVIDER
-        value: r2
+        value: local

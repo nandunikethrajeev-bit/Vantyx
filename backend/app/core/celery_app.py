@@ -34,10 +34,13 @@ if settings.is_production:
 # Determine background task execution mode
 eager_mode = (
     settings.is_local_task_execution
-    or settings.is_github_actions_execution
     or settings.CELERY_ALWAYS_EAGER
     or not is_redis_available
 ) and not (settings.is_production and not settings.is_github_actions_execution)
+
+# In github_actions execution mode, Celery is not used as the broker
+if settings.is_github_actions_execution:
+    eager_mode = False
 
 # Initialize Celery Application
 celery_app = Celery(
@@ -132,7 +135,14 @@ def check_celery_worker_availability() -> Dict[str, Any]:
         }
 
 
+if settings.is_github_actions_execution:
+    celery_log_mode = "DISTRIBUTED (GitHub Actions)"
+elif eager_mode:
+    celery_log_mode = "EAGER (In-process)"
+else:
+    celery_log_mode = "DISTRIBUTED (Redis)"
+
 logger.info(
-    f"Celery initialized: mode={'EAGER (In-process)' if eager_mode else 'DISTRIBUTED (Redis)'}, "
-    f"Redis ping={'OK' if is_redis_available else 'OFFLINE'}"
+    f"Celery initialized: mode={celery_log_mode}, "
+    f"Redis ping={'OK' if is_redis_available else 'OFFLINE (Not required for GitHub Actions)' if settings.is_github_actions_execution else 'OFFLINE'}"
 )

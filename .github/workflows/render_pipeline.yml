@@ -50,7 +50,7 @@ jobs:
           ORCHESTRATION_ENABLED: ${{ vars.ORCHESTRATION_ENABLED || 'false' }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
-          STORAGE_PROVIDER: ${{ vars.STORAGE_PROVIDER || 'r2' }}
+          STORAGE_PROVIDER: ${{ vars.STORAGE_PROVIDER || 'local' }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

@@ -20,11 +20,31 @@ from app.db.session import init_db
 from app.schemas.error import ErrorItem, ErrorResponse
 
 
+def get_cors_origins() -> list[str]:
+    """Assemble all allowed CORS origins including FRONTEND_URL and local dev origins."""
+    origins = list(settings.CORS_ORIGINS) if isinstance(settings.CORS_ORIGINS, list) else [settings.CORS_ORIGINS]
+    if settings.FRONTEND_URL:
+        raw_fe = settings.FRONTEND_URL.strip()
+        clean_fe = raw_fe.rstrip('/')
+        for u in (raw_fe, clean_fe):
+            if u and u not in origins:
+                origins.append(u)
+    # Deduplicate while preserving order
+    seen = set()
+    result = []
+    for o in origins:
+        if o not in seen:
+            seen.add(o)
+            result.append(o)
+    return result
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan manager for initialization and graceful teardown."""
     logger.info(f"Initializing {settings.PROJECT_NAME} backend in [{settings.ENVIRONMENT}] environment")
-    logger.info(f"Loaded CORS origins: {settings.CORS_ORIGINS}")
+    effective_origins = get_cors_origins()
+    logger.info(f"Loaded CORS origins: {effective_origins}")
     from app.core.security import validate_token_encryption_configuration
     is_prod = settings.ENVIRONMENT.lower() == "production"
     valid, msg = validate_token_encryption_configuration(is_production=is_prod)
@@ -32,15 +52,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.warning(f"Security Notice: {msg}")
     try:
         await init_db()
-        # Start persistent in-process autonomous background scheduler
-        from app.core.scheduler import AutonomousScheduler
-        AutonomousScheduler.start()
+        # Start persistent in-process autonomous background scheduler only when orchestration is active
+        if settings.ORCHESTRATION_ENABLED:
+            from app.core.scheduler import AutonomousScheduler
+            AutonomousScheduler.start()
+        else:
+            logger.info("[Scheduler] Autonomous background scheduler is disabled (ORCHESTRATION_ENABLED=false)")
     except Exception as exc:
-        logger.warning(f"Database/Scheduler initialization deferred: {exc}")
+        logger.warning(f"Database/Scheduler initialization deferred: {exc}", exc_info=True)
     yield
     # Graceful teardown
-    from app.core.scheduler import AutonomousScheduler
-    AutonomousScheduler.stop()
+    if settings.ORCHESTRATION_ENABLED:
+        from app.core.scheduler import AutonomousScheduler
+        AutonomousScheduler.stop()
     logger.info(f"Shutting down {settings.PROJECT_NAME} backend gracefully")
 
 
@@ -56,12 +80,7 @@ def create_application() -> FastAPI:
     )
 
     # 1. CORS Configuration
-    allowed_origins = list(settings.CORS_ORIGINS) if isinstance(settings.CORS_ORIGINS, list) else [settings.CORS_ORIGINS]
-    if settings.FRONTEND_URL and settings.FRONTEND_URL not in allowed_origins:
-        allowed_origins.append(settings.FRONTEND_URL)
-        clean_frontend = settings.FRONTEND_URL.rstrip('/')
-        if clean_frontend not in allowed_origins:
-            allowed_origins.append(clean_frontend)
+    allowed_origins = get_cors_origins()
 
     application.add_middleware(
         CORSMiddleware,

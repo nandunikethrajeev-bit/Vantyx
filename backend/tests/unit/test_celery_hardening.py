@@ -83,16 +83,15 @@ def test_production_mode_accepts_github_actions_execution():
     """Verify production accepts github_actions task execution mode with required credentials."""
     from app.core.config import Settings
 
-    # Missing repository or PAT raises in production
-    prod_gha_missing = Settings(
+    # Missing repository raises in production
+    prod_gha_missing_repo = Settings(
         ENVIRONMENT="production",
         TASK_EXECUTION_MODE="github_actions",
         CELERY_ALWAYS_EAGER=False,
         GITHUB_REPOSITORY="",
-        GITHUB_WORKFLOW_PAT="",
     )
-    with pytest.raises(RuntimeError, match="GITHUB_REPOSITORY and GITHUB_WORKFLOW_PAT are strictly required"):
-        prod_gha_missing.verify_production_safeguards()
+    with pytest.raises(RuntimeError, match="GITHUB_REPOSITORY is strictly required"):
+        prod_gha_missing_repo.verify_production_safeguards()
 
     # Valid config passes cleanly
     prod_gha_valid = Settings(
